@@ -1,0 +1,4 @@
+{
+  "agent_id": "example_worker",
+  "description": "Example worker for profile-based Manus startup"
+}
