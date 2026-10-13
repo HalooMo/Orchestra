@@ -17,9 +17,13 @@ from app.tool.base import BaseTool, ToolResult
 
 _LONG_MEMORY_DESCRIPTION = """Long-term memory backed by a per-agent Qdrant collection.
 Use to remember facts, preferences, and learned knowledge across sessions.
+Prefer metadata.title and metadata.summary on write/update so the auto-injected
+index is readable; full text stays in content (fetch via get).
 Actions:
 - write: store content (optional id, metadata)
 - search: semantic search by query
+- list: index of entries (id + title/summary from metadata, no full content)
+- get: fetch full content by id or ids
 - update: replace content/metadata for an existing id
 - delete: remove one or more points by id
 """
@@ -36,6 +40,27 @@ def _normalize_point_id(point_id: str) -> str:
         return str(uuid.uuid5(_NAMESPACE, str(point_id)))
 
 
+def build_index_text(entries: List[Dict[str, Any]], max_chars: int) -> str:
+    """Format list entries into a system prompt index block."""
+    lines = ["[LongMemory index]"]
+    for entry in entries:
+        display_id = str(entry.get("id") or "")
+        if not display_id:
+            continue
+        parts = [display_id]
+        title = entry.get("title")
+        summary = entry.get("summary")
+        if title:
+            parts.append(str(title))
+        if summary:
+            parts.append(str(summary))
+        lines.append(" | ".join(parts))
+    text = "\n".join(lines)
+    if max_chars > 0 and len(text) > max_chars:
+        return text[: max(0, max_chars - 3)] + "..."
+    return text
+
+
 class LongMemory(BaseTool):
     """Read/write/update/delete long-term memory in Qdrant for one agent."""
 
@@ -47,7 +72,7 @@ class LongMemory(BaseTool):
             "action": {
                 "type": "string",
                 "description": "Memory operation to perform.",
-                "enum": ["write", "search", "update", "delete"],
+                "enum": ["write", "search", "list", "get", "update", "delete"],
             },
             "content": {
                 "type": "string",
@@ -59,20 +84,22 @@ class LongMemory(BaseTool):
             },
             "id": {
                 "type": "string",
-                "description": "Point id for write/update/delete.",
+                "description": "Point id for write/update/delete/get.",
             },
             "ids": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Multiple point ids for delete.",
+                "description": "Multiple point ids for delete or get.",
             },
             "metadata": {
                 "type": "object",
-                "description": "Optional metadata dict stored with the point.",
+                "description": (
+                    "Optional metadata. Prefer title and summary for the index."
+                ),
             },
             "limit": {
                 "type": "integer",
-                "description": "Max results for search (default 5).",
+                "description": "Max results for search/list (search default 5).",
             },
         },
         "required": ["action"],
@@ -135,7 +162,7 @@ class LongMemory(BaseTool):
         id: Optional[str] = None,
         ids: Optional[List[str]] = None,
         metadata: Optional[Dict[str, Any]] = None,
-        limit: int = 5,
+        limit: Optional[int] = None,
         **kwargs: Any,
     ) -> ToolResult:
         action = (action or "").strip().lower()
@@ -143,16 +170,43 @@ class LongMemory(BaseTool):
             if action == "write":
                 return await self._write(content=content, id=id, metadata=metadata)
             if action == "search":
-                return await self._search(query=query, limit=limit)
+                return await self._search(query=query, limit=limit if limit is not None else 5)
+            if action == "list":
+                return await self._list(limit=limit)
+            if action == "get":
+                return await self._get(id=id, ids=ids)
             if action == "update":
                 return await self._update(id=id, content=content, metadata=metadata)
             if action == "delete":
                 return await self._delete(id=id, ids=ids)
             return self.fail_response(
-                f"Unknown action '{action}'. Use write, search, update, or delete."
+                "Unknown action '{0}'. Use write, search, list, get, update, or delete.".format(
+                    action
+                )
             )
         except Exception as exc:  # noqa: BLE001 — surface tool errors to the agent
             return self.fail_response(f"LongMemory error: {exc}")
+
+    def _display_id(self, point_id: Any, payload: Optional[Dict[str, Any]]) -> str:
+        payload = payload or {}
+        external = payload.get("external_id")
+        if external:
+            return str(external)
+        return str(point_id)
+
+    def _index_entry(self, point_id: Any, payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        payload = payload or {}
+        meta = payload.get("metadata") or {}
+        if not isinstance(meta, dict):
+            meta = {}
+        entry: Dict[str, Any] = {"id": self._display_id(point_id, payload)}
+        title = meta.get("title")
+        summary = meta.get("summary")
+        if title is not None and str(title).strip():
+            entry["title"] = title
+        if summary is not None and str(summary).strip():
+            entry["summary"] = summary
+        return entry
 
     async def _write(
         self,
@@ -175,7 +229,12 @@ class LongMemory(BaseTool):
             collection_name=self.collection_name(),
             points=[PointStruct(id=point_id, vector=vector, payload=payload)],
         )
-        return self.success_response({"action": "write", "id": point_id})
+        return self.success_response(
+            {
+                "action": "write",
+                "id": id or point_id,
+            }
+        )
 
     async def _search(self, query: Optional[str], limit: int) -> ToolResult:
         if not query:
@@ -190,7 +249,7 @@ class LongMemory(BaseTool):
         )
         results = [
             {
-                "id": str(hit.id),
+                "id": self._display_id(hit.id, hit.payload),
                 "score": hit.score,
                 "content": (hit.payload or {}).get("content"),
                 "metadata": (hit.payload or {}).get("metadata", {}),
@@ -200,6 +259,86 @@ class LongMemory(BaseTool):
         return self.success_response(
             {"action": "search", "count": len(results), "results": results}
         )
+
+    async def _list(self, limit: Optional[int] = None) -> ToolResult:
+        await self._ensure_collection()
+        max_records = (
+            int(limit)
+            if limit is not None
+            else int(config.long_memory.inject_max_records)
+        )
+        max_records = max(0, max_records)
+        client = await self._get_client()
+        name = self.collection_name()
+        entries: List[Dict[str, Any]] = []
+        offset = None
+        while len(entries) < max_records:
+            batch_size = min(100, max_records - len(entries))
+            if batch_size <= 0:
+                break
+            records, offset = await client.scroll(
+                collection_name=name,
+                limit=batch_size,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            if not records:
+                break
+            for point in records:
+                entries.append(self._index_entry(point.id, point.payload))
+            if offset is None:
+                break
+        return self.success_response(
+            {"action": "list", "count": len(entries), "entries": entries}
+        )
+
+    async def _get(
+        self, id: Optional[str] = None, ids: Optional[List[str]] = None
+    ) -> ToolResult:
+        raw_ids: List[str] = list(ids or [])
+        if id:
+            raw_ids.append(id)
+        if not raw_ids:
+            return self.fail_response("get requires 'id' or 'ids'.")
+
+        await self._ensure_collection()
+        client = await self._get_client()
+        name = self.collection_name()
+        point_ids = [_normalize_point_id(i) for i in raw_ids]
+        try:
+            points = await client.retrieve(collection_name=name, ids=point_ids)
+        except UnexpectedResponse as exc:
+            return self.fail_response(f"Failed to retrieve points: {exc}")
+
+        by_norm = {str(p.id): p for p in points}
+        results = []
+        missing = []
+        for raw, norm in zip(raw_ids, point_ids):
+            point = by_norm.get(norm)
+            if point is None:
+                missing.append(raw)
+                continue
+            payload = point.payload or {}
+            results.append(
+                {
+                    "id": self._display_id(point.id, payload),
+                    "content": payload.get("content"),
+                    "metadata": payload.get("metadata") or {},
+                }
+            )
+        payload_out: Dict[str, Any] = {
+            "action": "get",
+            "count": len(results),
+            "results": results,
+        }
+        if missing:
+            payload_out["missing"] = missing
+        if not results:
+            return self.fail_response(
+                f"No points found for id(s): {', '.join(missing or raw_ids)}"
+            )
+        return self.success_response(payload_out)
 
     async def _update(
         self,
@@ -257,7 +396,7 @@ class LongMemory(BaseTool):
                 )
             ],
         )
-        return self.success_response({"action": "update", "id": point_id})
+        return self.success_response({"action": "update", "id": id})
 
     async def _delete(
         self, id: Optional[str], ids: Optional[List[str]]
@@ -276,5 +415,5 @@ class LongMemory(BaseTool):
             points_selector=PointIdsList(points=point_ids),
         )
         return self.success_response(
-            {"action": "delete", "ids": [str(i) for i in point_ids]}
+            {"action": "delete", "ids": list(raw_ids)}
         )

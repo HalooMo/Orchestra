@@ -5,11 +5,13 @@ from typing import Any, List, Optional, Union
 from pydantic import Field
 
 from app.agent.react import ReActAgent
+from app.config import config
 from app.exceptions import TokenLimitExceeded
 from app.logger import logger
 from app.prompt.toolcall import NEXT_STEP_PROMPT, SYSTEM_PROMPT
 from app.schema import TOOL_CHOICE_TYPE, AgentState, Message, ToolCall, ToolChoice
 from app.tool import CreateChatCompletion, Terminate, ToolCollection
+from app.tool.long_memory import build_index_text
 
 
 TOOL_CALL_REQUIRED = "Tool calls required but none provided"
@@ -42,15 +44,18 @@ class ToolCallAgent(ReActAgent):
             user_msg = Message.user_message(self.next_step_prompt)
             self.messages += [user_msg]
 
+        system_msgs: Optional[List[Message]] = None
+        if self.system_prompt:
+            system_msgs = [Message.system_message(self.system_prompt)]
+        index_msg = await self._long_memory_index_message()
+        if index_msg is not None:
+            system_msgs = (system_msgs or []) + [index_msg]
+
         try:
             # Get response with tool options
             response = await self.llm.ask_tool(
                 messages=self.messages,
-                system_msgs=(
-                    [Message.system_message(self.system_prompt)]
-                    if self.system_prompt
-                    else None
-                ),
+                system_msgs=system_msgs,
                 tools=self.available_tools.to_params(),
                 tool_choice=self.tool_choices,
             )
@@ -228,6 +233,37 @@ class ToolCallAgent(ReActAgent):
             logger.info(f"🏁 Special tool '{name}' has completed the task!")
             self.state = AgentState.FINISHED
 
+    async def _long_memory_index_message(self) -> Optional[Message]:
+        """Build a one-shot system message with LongMemory index (not stored in memory)."""
+        settings = config.long_memory
+        if not settings.inject_on_think:
+            return None
+        long_memory = self.available_tools.get_tool("long_memory")
+        if long_memory is None:
+            return None
+        try:
+            result = await long_memory.execute(
+                action="list",
+                limit=settings.inject_max_records,
+            )
+        except Exception as e:
+            logger.error("LongMemory list for inject failed: %s", e)
+            return None
+        if getattr(result, "error", None):
+            logger.warning("LongMemory list for inject error: %s", result.error)
+            return None
+        try:
+            payload = json.loads(result.output or "{}")
+        except json.JSONDecodeError:
+            return None
+        entries = payload.get("entries") or []
+        if not entries:
+            return None
+        text = build_index_text(entries, settings.inject_max_chars)
+        if not text.strip():
+            return None
+        return Message.system_message(text)
+
     async def _record_child_manage_success(
         self, name: str, result: Any, args: dict
     ) -> None:
@@ -251,6 +287,8 @@ class ToolCallAgent(ReActAgent):
             "type": "worker_registry",
             "action": action,
             "worker_agent_id": worker_id,
+            "title": f"worker:{worker_id}:{action}",
+            "summary": f"child_manage {action} for {worker_id}",
         }
         try:
             await long_memory.execute(

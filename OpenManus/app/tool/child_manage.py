@@ -12,10 +12,14 @@ from app.tool.base import BaseTool, ToolResult
 
 
 _CHILD_MANAGE_DESCRIPTION = (
-    "Manage worker agents via Main (create/start/stop/delete). "
+    "Manage worker agents via Main (create/start/stop/delete/list_workers). "
     "create needs environment: description, rules, tools; optional mcpServers and prompt. "
+    "list_workers returns the full Main registry {agent_id: status}. "
     "Only the orchestrator has this tool."
 )
+
+_LIFECYCLE_ACTIONS = frozenset({"create", "start", "stop", "delete"})
+_ALL_ACTIONS = _LIFECYCLE_ACTIONS | {"list_workers"}
 
 
 class ChildManage(BaseTool):
@@ -26,12 +30,12 @@ class ChildManage(BaseTool):
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["create", "start", "stop", "delete"],
-                "description": "Lifecycle action for a worker",
+                "enum": ["create", "start", "stop", "delete", "list_workers"],
+                "description": "Lifecycle action, or list_workers for the registry map",
             },
             "agent_id": {
                 "type": "string",
-                "description": "Worker profile / agent id",
+                "description": "Worker profile / agent id (required except list_workers)",
             },
             "environment": {
                 "type": "object",
@@ -45,7 +49,7 @@ class ChildManage(BaseTool):
                 "description": "Optional first prompt when starting the worker",
             },
         },
-        "required": ["action", "agent_id"],
+        "required": ["action"],
     }
 
     cmd_queue: Any = Field(default=None, exclude=True)
@@ -55,7 +59,7 @@ class ChildManage(BaseTool):
     async def execute(
         self,
         action: str,
-        agent_id: str,
+        agent_id: Optional[str] = None,
         environment: Optional[dict] = None,
         prompt: Optional[str] = None,
         **kwargs: Any,
@@ -66,12 +70,17 @@ class ChildManage(BaseTool):
             )
 
         action = (action or "").strip().lower()
-        if action not in {"create", "start", "stop", "delete"}:
+        if action not in _ALL_ACTIONS:
             return self.fail_response(
-                f"Unknown action '{action}'. Use create, start, stop, or delete."
+                f"Unknown action '{action}'. Use create, start, stop, delete, or list_workers."
             )
-        if not agent_id or not str(agent_id).strip():
-            return self.fail_response("agent_id is required.")
+
+        if action in _LIFECYCLE_ACTIONS:
+            if not agent_id or not str(agent_id).strip():
+                return self.fail_response("agent_id is required.")
+            agent_id = str(agent_id).strip()
+        else:
+            agent_id = None
 
         if action == "create":
             err = self._validate_environment(environment)
@@ -83,7 +92,7 @@ class ChildManage(BaseTool):
             "request_id": request_id,
             "source": "child_manage",
             "action": action,
-            "agent_id": str(agent_id).strip(),
+            "agent_id": agent_id,
             "environment": environment,
             "prompt": prompt,
         }
@@ -100,6 +109,18 @@ class ChildManage(BaseTool):
 
         status = reply.get("status")
         if status == "success":
+            if action == "list_workers":
+                workers = reply.get("workers")
+                if not isinstance(workers, dict):
+                    workers = {}
+                return self.success_response(
+                    {
+                        "action": action,
+                        "status": "success",
+                        "request_id": request_id,
+                        "workers": workers,
+                    }
+                )
             return self.success_response(
                 {
                     "action": action,
@@ -111,7 +132,8 @@ class ChildManage(BaseTool):
             )
         return self.fail_response(
             reply.get("error")
-            or f"Main returned failed for {action} agent_id={agent_id}"
+            or f"Main returned failed for {action}"
+            + (f" agent_id={agent_id}" if agent_id else "")
         )
 
     def _validate_environment(self, environment: Optional[dict]) -> Optional[str]:

@@ -105,6 +105,8 @@ class StubMain:
         base = {"request_id": request_id, "agent_id": agent_id}
 
         try:
+            if action == "list_workers":
+                return {**base, **self._list_workers()}
             if not agent_id:
                 raise ValueError("agent_id is required")
             if action == "create":
@@ -123,6 +125,12 @@ class StubMain:
                 "error": str(exc),
                 "pid": None,
             }
+
+    def _list_workers(self) -> Dict[str, Any]:
+        workers = {
+            agent_id: record.status for agent_id, record in self.registry.agents.items()
+        }
+        return {"status": "success", "workers": workers}
 
     def _create(self, agent_id: str, msg: Dict[str, Any]) -> Dict[str, Any]:
         environment = msg.get("environment")

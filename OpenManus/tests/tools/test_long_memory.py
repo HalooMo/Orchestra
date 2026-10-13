@@ -140,3 +140,54 @@ async def test_validation_errors(memory_tool: LongMemory):
 
     bad_action = await memory_tool.execute(action="noop")
     assert bad_action.error
+
+
+@pytest.mark.asyncio
+async def test_list_and_get(memory_tool: LongMemory):
+    from app.tool.long_memory import build_index_text
+
+    await memory_tool.execute(
+        action="write",
+        id="pref_theme",
+        content="User prefers dark mode in the IDE",
+        metadata={"title": "IDE theme", "summary": "dark mode"},
+    )
+    await memory_tool.execute(
+        action="write",
+        id="no_meta",
+        content="Bare fact without title",
+    )
+
+    listed = _parse(await memory_tool.execute(action="list"))
+    assert listed["action"] == "list"
+    assert listed["count"] == 2
+    by_id = {e["id"]: e for e in listed["entries"]}
+    assert by_id["pref_theme"]["title"] == "IDE theme"
+    assert by_id["pref_theme"]["summary"] == "dark mode"
+    assert by_id["no_meta"] == {"id": "no_meta"}
+
+    index = build_index_text(listed["entries"], max_chars=2000)
+    assert "[LongMemory index]" in index
+    assert "pref_theme | IDE theme | dark mode" in index
+    assert "no_meta" in index
+
+    got = _parse(
+        await memory_tool.execute(action="get", ids=["pref_theme", "no_meta"])
+    )
+    assert got["count"] == 2
+    contents = {r["id"]: r["content"] for r in got["results"]}
+    assert "dark mode" in contents["pref_theme"]
+    assert "Bare fact" in contents["no_meta"]
+
+    missing = await memory_tool.execute(action="get", id="does_not_exist")
+    assert missing.error
+
+
+@pytest.mark.asyncio
+async def test_build_index_text_truncates():
+    from app.tool.long_memory import build_index_text
+
+    entries = [{"id": "a", "title": "T", "summary": "S" * 100}]
+    text = build_index_text(entries, max_chars=40)
+    assert len(text) <= 40
+    assert text.endswith("...")

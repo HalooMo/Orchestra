@@ -154,6 +154,16 @@ class LongMemorySettings(BaseModel):
     vector_size: int = Field(
         1536, description="Embedding vector size for Qdrant collections"
     )
+    inject_on_think: bool = Field(
+        True,
+        description="Inject LongMemory index into system_msgs on each think()",
+    )
+    inject_max_records: int = Field(
+        1000, description="Max index entries injected before ask_tool"
+    )
+    inject_max_chars: int = Field(
+        2_000_000, description="Max characters for the injected index block"
+    )
 
 
 class MCPSettings(BaseModel):

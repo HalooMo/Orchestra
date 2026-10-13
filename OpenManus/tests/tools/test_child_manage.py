@@ -125,3 +125,50 @@ async def test_create_existing_profile_fails(queues, agents_dir):
         assert "already exists" in result.error.lower() or "exists" in result.error.lower()
     finally:
         stub.stop()
+
+
+@pytest.mark.asyncio
+async def test_list_workers_empty_and_after_create(queues, agents_dir):
+    cmd, reply = queues
+    stub = StubMain(cmd, reply, dry_run=True)
+    stub.start()
+    try:
+        cm = ChildManage(cmd_queue=cmd, reply_queue=reply, timeout=5)
+
+        empty = await cm.execute(action="list_workers")
+        assert empty.error is None, empty.error
+        empty_data = json.loads(empty.output)
+        assert empty_data["action"] == "list_workers"
+        assert empty_data["status"] == "success"
+        assert empty_data["workers"] == {}
+
+        created = await cm.execute(
+            action="create",
+            agent_id="worker_list",
+            environment={
+                "description": "List test",
+                "rules": "Be a worker.",
+                "tools": ["terminate"],
+            },
+        )
+        assert created.error is None, created.error
+
+        listed = await cm.execute(action="list_workers")
+        assert listed.error is None, listed.error
+        data = json.loads(listed.output)
+        assert data["workers"] == {"worker_list": "running"}
+
+        await cm.execute(action="stop", agent_id="worker_list")
+        after_stop = await cm.execute(action="list_workers")
+        assert after_stop.error is None, after_stop.error
+        assert json.loads(after_stop.output)["workers"] == {"worker_list": "stopped"}
+    finally:
+        stub.stop()
+
+
+@pytest.mark.asyncio
+async def test_list_workers_without_queues_fails():
+    cm = ChildManage(timeout=1)
+    result = await cm.execute(action="list_workers")
+    assert result.error
+    assert "queue" in result.error.lower()

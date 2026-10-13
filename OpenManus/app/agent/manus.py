@@ -50,6 +50,7 @@ def _default_manus_tools() -> ToolCollection:
         StrReplaceEditor(),
         AskHuman(),
         LongMemory(agent_id="manus"),
+        TimeSpace(),
         Terminate(),
     )
     tools.add_tool(MainTool().bind(tools))

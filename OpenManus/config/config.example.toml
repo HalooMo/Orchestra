@@ -111,6 +111,9 @@ temperature = 0.0                          # Controls randomness for vision mode
 # collection_prefix = "agent_"
 # embedding_model = "text-embedding-3-small"
 # vector_size = 1536
+# inject_on_think = true
+# inject_max_records = 1000
+# inject_max_chars = 2000000
 
 # MCP (Model Context Protocol) configuration
 [mcp]
