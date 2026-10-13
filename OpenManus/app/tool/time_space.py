@@ -21,12 +21,13 @@ from app.tool.base import BaseTool, ToolResult
 DEFAULT_NOTES_PATH = PROJECT_ROOT / "config" / "notes.json"
 _ID_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")
 _EVENT_TYPES = frozenset({"time", "interval"})
-_ACTION_TYPES = frozenset({"run_agent", "run_tool", "notify"})
+_ACTION_TYPES = frozenset({"start", "stop", "delete", "run_tool", "notify"})
+_MIN_INTERVAL_SECONDS = 1
 
 _TIME_SPACE_DESCRIPTION = (
     "CRUD for TimeSpace notes in config/notes.json (event → action). "
-    "Events: time (UTC at) or interval (every_seconds). "
-    "Note action goes in action_spec (run_agent needs agent_id). "
+    "Events: time (UTC at) or interval (every_seconds >= 1). "
+    "action_spec types: start|stop|delete (need agent_id), run_tool, notify. "
     "Does not execute notes — only create/update/delete/list/get."
 )
 
@@ -133,8 +134,8 @@ class TimeSpace(BaseTool):
             "action_spec": {
                 "type": "object",
                 "description": (
-                    "Action payload (JSON field name action_spec to avoid clashing with tool action). "
-                    "Types: run_agent (needs agent_id), run_tool, notify."
+                    "Note action (action_spec). Types: start|stop|delete (agent_id required; "
+                    "start may include prompt/message), run_tool (tool_name + tool_args), notify."
                 ),
             },
         },
@@ -199,8 +200,11 @@ class TimeSpace(BaseTool):
                 return f"Invalid UTC timestamp in event.at: {at}"
         if etype == "interval":
             every = event.get("every_seconds")
-            if not isinstance(every, int) or every <= 0:
-                return "event.type=interval requires positive integer event.every_seconds"
+            if not isinstance(every, int) or every < _MIN_INTERVAL_SECONDS:
+                return (
+                    "event.type=interval requires integer event.every_seconds "
+                    f">= {_MIN_INTERVAL_SECONDS}"
+                )
         return None
 
     def _validate_action_spec(self, action_spec: Optional[dict]) -> Optional[str]:
@@ -209,10 +213,14 @@ class TimeSpace(BaseTool):
         atype = action_spec.get("type")
         if atype not in _ACTION_TYPES:
             return f"action_spec.type must be one of: {sorted(_ACTION_TYPES)}"
-        if atype == "run_agent":
+        if atype in {"start", "stop", "delete"}:
             agent_id = action_spec.get("agent_id")
             if not agent_id or not isinstance(agent_id, str):
-                return "action_spec.type=run_agent requires action_spec.agent_id"
+                return f"action_spec.type={atype} requires action_spec.agent_id"
+        if atype == "run_tool":
+            tool_name = action_spec.get("tool_name")
+            if not tool_name or not isinstance(tool_name, str):
+                return "action_spec.type=run_tool requires action_spec.tool_name"
         return None
 
     def _normalize_event(self, event: dict) -> dict:
@@ -221,11 +229,14 @@ class TimeSpace(BaseTool):
             dt = _parse_utc(event["at"])
             at = dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
             return {"type": "time", "at": at}
-        return {"type": "interval", "every_seconds": int(event["every_seconds"])}
+        return {
+            "type": "interval",
+            "every_seconds": max(_MIN_INTERVAL_SECONDS, int(event["every_seconds"])),
+        }
 
     def _normalize_action(self, action_spec: dict) -> dict:
         out: Dict[str, Any] = {"type": action_spec["type"]}
-        for key in ("agent_id", "message", "tool_name", "tool_args"):
+        for key in ("agent_id", "message", "prompt", "tool_name", "tool_args"):
             if key in action_spec and action_spec[key] is not None:
                 out[key] = action_spec[key]
         return out
@@ -258,6 +269,7 @@ class TimeSpace(BaseTool):
             "id": note_id,
             "enabled": True if enabled is None else bool(enabled),
             "one_shot": True if one_shot is None else bool(one_shot),
+            "pending": False,
             "created_at": now,
             "updated_at": now,
             "event": self._normalize_event(event),

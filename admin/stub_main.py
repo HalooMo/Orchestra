@@ -137,10 +137,17 @@ class StubMain:
             raise FileNotFoundError(f"Profile not found: {profile}")
 
         existing = self.registry.get(agent_id)
-        if existing and existing.process and existing.status == "running":
+        if existing and existing.status == "running":
             proc = existing.process
+            if proc is None:
+                # dry_run or registered without handle
+                return {"status": "success", "pid": existing.pid, "already_started": True}
             if getattr(proc, "poll", lambda: None)() is None:
-                return {"status": "success", "pid": existing.pid}
+                return {
+                    "status": "success",
+                    "pid": existing.pid,
+                    "already_started": True,
+                }
 
         if self.dry_run:
             self.registry.register(agent_id, process=None, pid=0)

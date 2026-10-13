@@ -37,23 +37,24 @@ async def test_create_list_get_update_delete(time_space: TimeSpace, tmp_path: Pa
             one_shot=True,
             event={"type": "time", "at": "2026-10-12T07:00:00Z"},
             action_spec={
-                "type": "run_agent",
-                "agent_id": "manus",
-                "message": "Standup reminder",
+                "type": "start",
+                "agent_id": "example_worker",
+                "prompt": "Standup reminder",
             },
         )
     )
     assert created["note"]["id"] == "standup"
     assert created["note"]["one_shot"] is True
     assert created["note"]["event"]["at"] == "2026-10-12T07:00:00Z"
-    assert created["note"]["action"]["agent_id"] == "manus"
+    assert created["note"]["action"]["agent_id"] == "example_worker"
+    assert created["note"]["pending"] is False
 
     listed = _parse(await time_space.execute(action="list"))
     assert listed["count"] == 1
     assert listed["notes"][0]["id"] == "standup"
 
     got = _parse(await time_space.execute(action="get", id="standup"))
-    assert got["note"]["action"]["message"] == "Standup reminder"
+    assert got["note"]["action"]["prompt"] == "Standup reminder"
 
     updated = _parse(
         await time_space.execute(
@@ -99,7 +100,7 @@ async def test_validation_errors(time_space: TimeSpace):
         await time_space.execute(
             action="create",
             event={"type": "time", "at": "2026-10-12T07:00:00Z"},
-            action_spec={"type": "run_agent"},
+            action_spec={"type": "start"},
         )
     ).error
 
