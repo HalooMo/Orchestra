@@ -14,6 +14,7 @@ from app.tool.ask_human import AskHuman
 from app.tool.child_manage import ChildManage
 from app.tool.long_memory import LongMemory
 from app.tool.main_tool import MainTool
+from app.tool.main_transport import resolve_main_transport
 from app.tool.mcp import MCPClients, MCPClientTool
 from app.tool.python_execute import PythonExecute
 from app.tool.str_replace_editor import StrReplaceEditor
@@ -53,7 +54,7 @@ def _default_manus_tools() -> ToolCollection:
         TimeSpace(),
         Terminate(),
     )
-    tools.add_tool(MainTool().bind(tools))
+    tools.add_tool(MainTool(agent_id="manus").bind(tools))
     return tools
 
 
@@ -98,8 +99,25 @@ def _tools_from_profile(profile: AgentProfile) -> ToolCollection:
 
     tools = ToolCollection(*collected)
     if want_main:
-        tools.add_tool(MainTool().bind(tools))
+        tools.add_tool(MainTool(agent_id=profile.agent_id).bind(tools))
     return tools
+
+
+def _load_persisted_main_tools(instance: "Manus") -> None:
+    """Reload DynamicTools from disk; load errors go into agent memory."""
+    main = instance.available_tools.get_tool("main_tool")
+    if not isinstance(main, MainTool):
+        return
+    agent_id = instance.agent_id or "manus"
+    main.agent_id = agent_id
+    main.bind(instance.available_tools)
+
+    def report_error(message: str) -> None:
+        logger.warning(message)
+        instance.memory.add_message(Message.system_message(message))
+
+    main.set_error_reporter(report_error)
+    main.load_persisted(report_error=report_error)
 
 
 class Manus(ToolCallAgent):
@@ -140,11 +158,15 @@ class Manus(ToolCallAgent):
 
         Pass agent_id=... to load Orchestra/agents/{id}/ profile (worker mode).
         Omit agent_id for default orchestrator-style Manus (global MCP).
-        Pass cmd_queue= and reply_queue= together to enable ChildManage (orchestrator+Main).
+        Pass main_url=... for HTTP Main (preferred), or cmd_queue+reply_queue for stub Queue.
         """
         agent_id = kwargs.pop("agent_id", None)
+        main_url = kwargs.pop("main_url", None)
         cmd_queue = kwargs.pop("cmd_queue", None)
         reply_queue = kwargs.pop("reply_queue", None)
+        main_http_client = kwargs.pop("main_http_client", None)
+        main_token = kwargs.pop("main_token", None)
+        main_timeout = float(kwargs.pop("main_timeout", 30.0))
 
         if agent_id:
             profile = load_profile(agent_id)
@@ -160,15 +182,23 @@ class Manus(ToolCallAgent):
             # Default orchestrator memory id for LongMemory + hook C
             kwargs.setdefault("agent_id", "manus")
             instance = cls(**kwargs)
-            if cmd_queue is not None and reply_queue is not None:
+            transport = resolve_main_transport(
+                main_url=main_url,
+                cmd_queue=cmd_queue,
+                reply_queue=reply_queue,
+                timeout=main_timeout,
+                http_client=main_http_client,
+                auth_token=main_token,
+            )
+            if transport is not None:
                 instance.available_tools.add_tool(
-                    ChildManage(
-                        cmd_queue=cmd_queue,
-                        reply_queue=reply_queue,
-                        timeout=30.0,
-                    )
+                    ChildManage(transport=transport, timeout=main_timeout)
                 )
+                main = instance.available_tools.get_tool("main_tool")
+                if isinstance(main, MainTool):
+                    main.bind_transport(transport)
             await instance.initialize_mcp_servers()
+        _load_persisted_main_tools(instance)
         instance._initialized = True
         return instance
 

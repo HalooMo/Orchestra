@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from admin.notes_io import NotesIO, parse_utc, utc_now_iso
+from admin.tool_job_registry import ToolJobRegistry
 
 ORCHESTRA_ROOT = Path(__file__).resolve().parent.parent
 POLL_SECONDS = 0.1
@@ -33,6 +34,7 @@ class NotesTimer:
         poll_seconds: float = POLL_SECONDS,
         reply_timeout: float = REPLY_TIMEOUT,
         dry_run_tools: bool = False,
+        tool_jobs: Optional[ToolJobRegistry] = None,
     ):
         self.cmd_queue = cmd_queue
         self.reply_queue = reply_queue
@@ -40,6 +42,7 @@ class NotesTimer:
         self.poll_seconds = poll_seconds
         self.reply_timeout = reply_timeout
         self.dry_run_tools = dry_run_tools
+        self.tool_jobs = tool_jobs or ToolJobRegistry()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -139,7 +142,9 @@ class NotesTimer:
             return bool(reply and reply.get("status") == "success")
 
         if atype == "run_tool":
-            return self._run_tool_subprocess(request_id, action)
+            return self._run_tool_subprocess(
+                request_id, action, note_id=note.get("id")
+            )
 
         return False
 
@@ -161,13 +166,32 @@ class NotesTimer:
             time.sleep(0.05)
         return None
 
-    def _run_tool_subprocess(self, request_id: str, action: Dict[str, Any]) -> bool:
+    def _run_tool_subprocess(
+        self,
+        request_id: str,
+        action: Dict[str, Any],
+        *,
+        note_id: Any = None,
+    ) -> bool:
         tool_name = action.get("tool_name")
         tool_args = action.get("tool_args") or {}
         if not tool_name:
             return False
+
+        self.tool_jobs.start(
+            request_id,
+            tool_name=str(tool_name),
+            note_id=str(note_id) if note_id else None,
+        )
+
         if self.dry_run_tools:
-            return tool_name == "python_execute"
+            ok = tool_name == "python_execute"
+            self.tool_jobs.finish(
+                request_id,
+                status="success" if ok else "failed",
+                error=None if ok else f"Tool '{tool_name}' not allowed in dry_run",
+            )
+            return ok
 
         with tempfile.TemporaryDirectory(prefix="orchestra_tool_") as tmp:
             result_file = Path(tmp) / "result.json"
@@ -192,8 +216,20 @@ class NotesTimer:
                     check=False,
                 )
             except subprocess.TimeoutExpired:
+                self.tool_jobs.finish(
+                    request_id, status="failed", error="TimeoutExpired"
+                )
                 return False
             if not result_file.is_file():
+                self.tool_jobs.finish(
+                    request_id, status="failed", error="Missing result file"
+                )
                 return False
             payload = json.loads(result_file.read_text(encoding="utf-8"))
-            return payload.get("status") == "success"
+            ok = payload.get("status") == "success"
+            self.tool_jobs.finish(
+                request_id,
+                status="success" if ok else "failed",
+                error=None if ok else (payload.get("error") or "Tool failed"),
+            )
+            return ok

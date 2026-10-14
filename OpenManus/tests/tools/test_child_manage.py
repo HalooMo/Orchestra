@@ -37,6 +37,7 @@ def agents_dir(tmp_path, monkeypatch):
     root = tmp_path / "agents"
     root.mkdir()
     monkeypatch.setattr("admin.stub_main.AGENTS_ROOT", root)
+    monkeypatch.setattr("admin.main_service.AGENTS_ROOT", root)
     return root
 
 
@@ -171,4 +172,4 @@ async def test_list_workers_without_queues_fails():
     cm = ChildManage(timeout=1)
     result = await cm.execute(action="list_workers")
     assert result.error
-    assert "queue" in result.error.lower()
+    assert "main" in result.error.lower()

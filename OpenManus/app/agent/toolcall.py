@@ -14,6 +14,7 @@ from app.tool import CreateChatCompletion, Terminate, ToolCollection
 from app.tool.long_memory import build_index_text
 
 
+
 TOOL_CALL_REQUIRED = "Tool calls required but none provided"
 
 

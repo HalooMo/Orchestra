@@ -11,8 +11,10 @@ from pathlib import Path
 import pytest
 
 ORCHESTRA_ROOT = Path(__file__).resolve().parents[2]
-if str(ORCHESTRA_ROOT) not in sys.path:
-    sys.path.insert(0, str(ORCHESTRA_ROOT))
+OPENMANUS_ROOT = ORCHESTRA_ROOT / "OpenManus"
+for _root in (str(ORCHESTRA_ROOT), str(OPENMANUS_ROOT)):
+    if _root not in sys.path:
+        sys.path.insert(0, _root)
 
 from admin.notes_io import NotesIO, utc_now_iso  # noqa: E402
 from admin.stub_main import StubMain, write_worker_profile  # noqa: E402
@@ -37,6 +39,7 @@ def agents_dir(tmp_path, monkeypatch):
     root = tmp_path / "agents"
     root.mkdir()
     monkeypatch.setattr("admin.stub_main.AGENTS_ROOT", root)
+    monkeypatch.setattr("admin.main_service.AGENTS_ROOT", root)
     return root
 
 
@@ -172,7 +175,76 @@ def test_timer_run_tool_dry(queues, notes_path):
             },
         },
     )
-    timer = NotesTimer(cmd, reply, notes_path=notes_path, dry_run_tools=True)
+    from admin.tool_job_registry import ToolJobRegistry
+
+    tool_jobs = ToolJobRegistry()
+    timer = NotesTimer(
+        cmd, reply, notes_path=notes_path, dry_run_tools=True, tool_jobs=tool_jobs
+    )
     assert timer.tick_once() == 1
     note = NotesIO(notes_path).load()[0]
     assert note["enabled"] is False
+    assert len(tool_jobs.jobs) == 1
+    job = next(iter(tool_jobs.jobs.values()))
+    assert job.status == "success"
+    assert job.tool_name == "python_execute"
+    assert job.note_id == "n4"
+    assert job.started_at
+    assert job.finished_at
+
+
+@pytest.mark.asyncio
+async def test_list_active_tools_via_main_tool(queues, notes_path):
+    cmd, reply = queues
+    from admin.tool_job_registry import ToolJobRegistry
+    from app.tool.main_tool import MainTool
+    from app.tool.terminate import Terminate
+    from app.tool.tool_collection import ToolCollection
+
+    tool_jobs = ToolJobRegistry()
+    stub = StubMain(cmd, reply, dry_run=True, tool_jobs=tool_jobs)
+    stub.start()
+    past = (datetime.now(timezone.utc) - timedelta(minutes=1)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    _save_note(
+        notes_path,
+        {
+            "id": "n_list",
+            "enabled": True,
+            "one_shot": True,
+            "pending": False,
+            "event": {"type": "time", "at": past},
+            "action": {
+                "type": "run_tool",
+                "tool_name": "python_execute",
+                "tool_args": {"code": "print(2)"},
+            },
+        },
+    )
+    timer = NotesTimer(
+        cmd, reply, notes_path=notes_path, dry_run_tools=True, tool_jobs=tool_jobs
+    )
+    try:
+        assert timer.tick_once() == 1
+        collection = ToolCollection(Terminate())
+        main = MainTool(agent_id="manus").bind(collection).bind_queues(cmd, reply, timeout=5)
+        listed = await main.execute(action="list_active_tools")
+        assert listed.error is None, listed.error
+        data = json.loads(listed.output)
+        assert data["action"] == "list_active_tools"
+        assert len(data["tools"]) == 1
+        job = next(iter(data["tools"].values()))
+        assert job["status"] == "success"
+        assert job["tool_name"] == "python_execute"
+        assert job["note_id"] == "n_list"
+        assert job["error"] is None
+        assert job["started_at"]
+        assert job["finished_at"]
+
+        no_q = MainTool(agent_id="manus").bind(collection)
+        failed = await no_q.execute(action="list_active_tools")
+        assert failed.error
+        assert "transport" in failed.error.lower()
+    finally:
+        stub.stop()

@@ -1,14 +1,14 @@
-"""ChildManage: orchestrator tool to control workers via Main queues."""
+"""ChildManage: orchestrator tool to control workers via Main transport."""
 
 from __future__ import annotations
 
-import time
 import uuid
 from typing import Any, Dict, Optional
 
 from pydantic import Field
 
 from app.tool.base import BaseTool, ToolResult
+from app.tool.main_transport import MainTransport, QueueTransport
 
 
 _CHILD_MANAGE_DESCRIPTION = (
@@ -52,9 +52,23 @@ class ChildManage(BaseTool):
         "required": ["action"],
     }
 
+    transport: Any = Field(default=None, exclude=True)
     cmd_queue: Any = Field(default=None, exclude=True)
     reply_queue: Any = Field(default=None, exclude=True)
     timeout: float = Field(default=30.0, exclude=True)
+
+    def bind_transport(self, transport: MainTransport) -> "ChildManage":
+        self.transport = transport
+        return self
+
+    def _get_transport(self) -> Optional[MainTransport]:
+        if self.transport is not None:
+            return self.transport
+        if self.cmd_queue is not None and self.reply_queue is not None:
+            return QueueTransport(
+                self.cmd_queue, self.reply_queue, timeout=self.timeout
+            )
+        return None
 
     async def execute(
         self,
@@ -64,9 +78,11 @@ class ChildManage(BaseTool):
         prompt: Optional[str] = None,
         **kwargs: Any,
     ) -> ToolResult:
-        if self.cmd_queue is None or self.reply_queue is None:
+        transport = self._get_transport()
+        if transport is None:
             return self.fail_response(
-                "ChildManage is not bound to Main queues (cmd_queue/reply_queue)."
+                "ChildManage is not bound to Main "
+                "(pass transport, main_url, or cmd_queue/reply_queue)."
             )
 
         action = (action or "").strip().lower()
@@ -97,15 +113,12 @@ class ChildManage(BaseTool):
             "prompt": prompt,
         }
         try:
-            self.cmd_queue.put(message)
+            reply = transport.request(message)
         except Exception as exc:  # noqa: BLE001
             return self.fail_response(f"Failed to send command to Main: {exc}")
 
-        reply = self._wait_reply(request_id)
-        if reply is None:
-            return self.fail_response(
-                f"Timeout waiting for Main reply ({self.timeout}s) request_id={request_id}"
-            )
+        if not isinstance(reply, dict):
+            return self.fail_response("Main returned a non-dict reply")
 
         status = reply.get("status")
         if status == "success":
@@ -146,23 +159,4 @@ class ChildManage(BaseTool):
         tools = environment.get("tools")
         if not isinstance(tools, list) or not tools:
             return "environment.tools must be a non-empty list"
-        return None
-
-    def _wait_reply(self, request_id: str) -> Optional[Dict[str, Any]]:
-        deadline = time.monotonic() + float(self.timeout)
-        while time.monotonic() < deadline:
-            try:
-                reply = self.reply_queue.get(timeout=0.2)
-            except Exception:
-                continue
-            if not isinstance(reply, dict):
-                continue
-            if reply.get("request_id") == request_id:
-                return reply
-            # Not ours — put back if possible
-            try:
-                self.reply_queue.put(reply)
-            except Exception:
-                pass
-            time.sleep(0.05)
         return None

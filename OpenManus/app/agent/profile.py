@@ -19,6 +19,13 @@ def agents_root() -> Path:
     return PROJECT_ROOT.parent / "agents"
 
 
+def dynamic_tools_path(agent_id: str) -> Path:
+    """Path to per-agent MainTool persistence file."""
+    from app.tool.dynamic_tools_store import dynamic_tools_path as _path
+
+    return _path(agent_id)
+
+
 @dataclass
 class AgentProfile:
     agent_id: str
