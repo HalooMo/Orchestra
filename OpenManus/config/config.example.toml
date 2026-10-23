@@ -119,6 +119,16 @@ temperature = 0.0                          # Controls randomness for vision mode
 [mcp]
 server_reference = "app.mcp.server" # default server module reference
 
+# Orchestra Main / workers (no ORCHESTRA_* env for these — edit here)
+[orchestra]
+main_url = "http://127.0.0.1:8000"
+main_token = ""
+public_base = ""
+main_local_url = ""
+worker_runtime = "subprocess"
+vault = "file"
+daemon_max_steps = 16
+
 # Optional Runflow configuration
 # Your can add additional agents into run-flow workflow to solve different-type tasks.
 [runflow]

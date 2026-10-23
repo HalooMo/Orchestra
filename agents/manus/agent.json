@@ -1,0 +1,4 @@
+{
+  "agent_id": "manus",
+  "description": "Orchestrator profile hints (mcp.json for remote MCP). Runtime tools come from default Manus, not tools.json."
+}

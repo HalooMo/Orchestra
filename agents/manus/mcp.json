@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "browser_use": { "ref": "browser_use" },
+    "fetch": { "ref": "fetch" },
+    "higgsfield": { "ref": "higgsfield" },
+    "tavily": { "ref": "tavily" },
+    "vk": { "ref": "vk" }
+  }
+}

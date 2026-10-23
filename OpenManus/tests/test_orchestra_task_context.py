@@ -1,0 +1,165 @@
+"""Daemon channel-context prompt builder + local Main URL rewrite."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+OPENMANUS_ROOT = Path(__file__).resolve().parents[1]
+if str(OPENMANUS_ROOT) not in sys.path:
+    sys.path.insert(0, str(OPENMANUS_ROOT))
+
+from app.orchestra_task_context import (  # noqa: E402
+    build_daemon_user_prompt,
+    inbound_connector_id,
+    resolve_local_main_url,
+)
+
+
+def test_inbound_connector_id():
+    assert inbound_connector_id("inbound:tg_main") == "tg_main"
+    assert inbound_connector_id("ui:abc") is None
+    assert inbound_connector_id(None) is None
+
+
+def test_resolve_rewrites_tunnl():
+    url, reason = resolve_local_main_url(
+        "https://clever-valley-3f0a8535.tunnl.gg",
+        local_override="",
+    )
+    assert url == "http://127.0.0.1:8000"
+    assert reason is not None
+    assert "tunnl" in reason.lower() or "tunnel" in reason.lower()
+
+
+def test_resolve_keeps_localhost():
+    url, reason = resolve_local_main_url(
+        "http://127.0.0.1:8000", local_override=""
+    )
+    assert url == "http://127.0.0.1:8000"
+    assert reason is None
+
+
+def test_resolve_local_override():
+    url, reason = resolve_local_main_url(
+        "https://foo.tunnl.gg",
+        local_override="http://127.0.0.1:9000",
+    )
+    assert url == "http://127.0.0.1:9000"
+    assert reason is None
+
+
+def test_prompt_includes_chat_id_and_optional_ack():
+    prompt = build_daemon_user_prompt(
+        {
+            "task_id": "t1",
+            "text": "hello",
+            "source": "inbound:tg_main",
+            "metadata": {
+                "chat_id": "777",
+                "telegram_from_username": "bob",
+            },
+        }
+    )
+    assert "connector_id: tg_main" in prompt
+    assert "chat_id: 777" in prompt
+    assert "origin_delivery: REQUIRED" in prompt
+    assert "does NOT auto-deliver" in prompt
+    assert "intermediate updates" in prompt or "short intermediate" in prompt
+    assert "Do not message ui_desktop" in prompt
+    assert "ui_hint:" in prompt
+    assert "ui_connector_id: ui_desktop" in prompt
+    assert "Orchestra Agent" in prompt
+    assert "[User message]\nhello" in prompt
+    assert "bob" in prompt
+    assert "origin is inbound connector 'tg_main'" in prompt
+
+
+def test_prompt_includes_media_urls():
+    prompt = build_daemon_user_prompt(
+        {
+            "task_id": "t3",
+            "text": "use this image",
+            "source": "ui:session-1",
+            "metadata": {
+                "media_urls": ["https://pub.example/static/a.png"],
+            },
+        }
+    )
+    assert "media_urls:" in prompt
+    assert "https://pub.example/static/a.png" in prompt
+    assert "already public" in prompt
+    assert "connector_tool" in prompt
+    assert "send_photo" in prompt
+    assert "ui_desktop" in prompt
+    assert "mcp_connector" not in prompt.split("media_hint:")[1].split("\n")[0]
+    assert "browser_exec" in prompt
+    assert 'params={"url":"https://pub.example/static/a.png"}' in prompt
+
+
+def test_prompt_telegram_file_hint():
+    prompt = build_daemon_user_prompt(
+        {
+            "task_id": "t4",
+            "text": "[Telegram document] a.docx",
+            "source": "inbound:tg_main",
+            "metadata": {
+                "chat_id": "1",
+                "telegram_file_id": "FID",
+                "media_urls": ["http://127.0.0.1:8000/static/x.docx"],
+                "media_workspace_path": "C:/tmp/workspace/telegram/x.docx",
+            },
+        }
+    )
+    assert "telegram_file_hint:" in prompt
+    assert "doc_worker" in prompt
+    assert "send_document" in prompt
+    assert "media_workspace_path:" in prompt
+    assert "send_photo" in prompt
+    assert 'chat_id":"1"' in prompt or "chat_id" in prompt
+    assert "tg_main" in prompt
+    assert "mcp_connector" not in prompt.split("media_hint:")[1].split("\n")[0]
+
+
+def test_prompt_ui_requires_ui_desktop_delivery():
+    prompt = build_daemon_user_prompt(
+        {
+            "task_id": "t2",
+            "text": "ui question",
+            "source": "ui:session-1",
+            "metadata": None,
+        }
+    )
+    assert "send_document" in prompt
+
+    assert "chat_id: (none)" in prompt
+    assert "do NOT call Telegram send_message" in prompt
+    assert "ui_connector_id: ui_desktop" in prompt
+    assert "ui:session-1" in prompt
+    assert "origin is PC UI" in prompt
+    assert "Do not call Telegram or other connectors" in prompt
+    assert "[User message]\nui question" in prompt
+    assert "[MCP available]" not in prompt
+
+
+def test_prompt_includes_mcp_block_before_user_message():
+    mcp = (
+        "[MCP available]\n"
+        "- higgsfield: remote connector_id=higgsfield_main → mcp_connector\n"
+        "- bad: stdio FAILED (boom)"
+    )
+    prompt = build_daemon_user_prompt(
+        {
+            "task_id": "t4",
+            "text": "gen image",
+            "source": "ui:s1",
+            "metadata": None,
+        },
+        mcp_block=mcp,
+    )
+    assert "[MCP available]" in prompt
+    assert "higgsfield_main" in prompt
+    assert "FAILED" in prompt
+    assert "mcp_hint:" in prompt
+    assert prompt.index("[MCP available]") < prompt.index("[User message]")
+    assert prompt.index("mcp_hint:") < prompt.index("[User message]")

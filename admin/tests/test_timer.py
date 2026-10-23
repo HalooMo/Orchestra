@@ -229,10 +229,17 @@ async def test_list_active_tools_via_main_tool(queues, notes_path):
         assert timer.tick_once() == 1
         collection = ToolCollection(Terminate())
         main = MainTool(agent_id="manus").bind(collection).bind_queues(cmd, reply, timeout=5)
-        listed = await main.execute(action="list_active_tools")
+        running_only = await main.execute(action="list_active_tools")
+        assert running_only.error is None, running_only.error
+        assert json.loads(running_only.output)["tools"] == {}
+
+        listed = await main.execute(
+            action="list_active_tools", include_finished=True
+        )
         assert listed.error is None, listed.error
         data = json.loads(listed.output)
         assert data["action"] == "list_active_tools"
+        assert data["include_finished"] is True
         assert len(data["tools"]) == 1
         job = next(iter(data["tools"].values()))
         assert job["status"] == "success"
@@ -245,6 +252,59 @@ async def test_list_active_tools_via_main_tool(queues, notes_path):
         no_q = MainTool(agent_id="manus").bind(collection)
         failed = await no_q.execute(action="list_active_tools")
         assert failed.error
-        assert "transport" in failed.error.lower()
+        assert "main" in failed.error.lower() or "transport" in failed.error.lower()
     finally:
         stub.stop()
+
+
+def test_timer_disables_note_after_max_fails(queues, notes_path):
+    cmd, reply = queues
+    past = (datetime.now(timezone.utc) - timedelta(minutes=1)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    _save_note(
+        notes_path,
+        {
+            "id": "n_fail",
+            "enabled": True,
+            "one_shot": True,
+            "pending": False,
+            "event": {"type": "time", "at": past},
+            "action": {"type": "start", "agent_id": "missing_agent"},
+        },
+    )
+    stub = StubMain(cmd, reply, dry_run=True)
+    stub.start()
+    timer = NotesTimer(
+        cmd,
+        reply,
+        notes_path=notes_path,
+        dry_run_tools=True,
+        max_note_fails=2,
+        retry_backoff_seconds=0,
+    )
+    try:
+        assert timer.tick_once() == 1
+        note = NotesIO(notes_path).load()[0]
+        assert note["enabled"] is True
+        assert note["fail_count"] == 1
+        assert note["last_error"]
+
+        assert timer.tick_once() == 1
+        note = NotesIO(notes_path).load()[0]
+        assert note["enabled"] is False
+        assert note["fail_count"] == 2
+        assert note["last_error"]
+    finally:
+        stub.stop()
+
+
+def test_notes_io_accepts_legacy_array(tmp_path):
+    path = tmp_path / "notes.json"
+    path.write_text(
+        json.dumps([{"id": "legacy", "enabled": False}]),
+        encoding="utf-8",
+    )
+    notes = NotesIO(path).load()
+    assert len(notes) == 1
+    assert notes[0]["id"] == "legacy"

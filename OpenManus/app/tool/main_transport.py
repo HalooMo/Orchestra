@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 import uuid
 from typing import Any, Dict, Optional, Protocol
@@ -77,9 +76,12 @@ class HttpTransport:
         self.timeout = float(timeout)
         self._client = http_client
         if auth_token is None:
-            auth_token = (
-                os.getenv("ORCHESTRA_MAIN_TOKEN") or os.getenv("MAIN_TOKEN") or ""
-            ).strip() or None
+            try:
+                from app.orchestra_settings import load_orchestra_settings
+
+                auth_token = load_orchestra_settings().main_token
+            except Exception:  # noqa: BLE001
+                auth_token = None
         self.auth_token = auth_token
 
     def _headers(self) -> Dict[str, str]:
@@ -98,7 +100,13 @@ class HttpTransport:
             else:
                 import httpx
 
-                with httpx.Client(base_url=self.base_url, timeout=self.timeout) as client:
+                # trust_env=False: do not send localhost Main traffic through
+                # system/HTTP_PROXY (that yields empty 503 on Windows).
+                with httpx.Client(
+                    base_url=self.base_url,
+                    timeout=self.timeout,
+                    trust_env=False,
+                ) as client:
                     resp = client.post(path, json=message, headers=headers)
         except Exception as exc:  # noqa: BLE001
             return {

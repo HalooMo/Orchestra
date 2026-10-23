@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "yandex": { "ref": "yandex" },
+    "kitchensink": { "ref": "kitchensink" },
+    "kitchensink_xl": { "ref": "kitchensink_xl" },
+    "kitchensink_ppt": { "ref": "kitchensink_ppt" }
+  }
+}

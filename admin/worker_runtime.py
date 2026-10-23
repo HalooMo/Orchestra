@@ -44,9 +44,18 @@ class SubprocessRuntime:
 
     name = "subprocess"
 
-    def __init__(self, *, openmanus_root: Path, python_executable: Optional[str] = None):
+    def __init__(
+        self,
+        *,
+        openmanus_root: Path,
+        python_executable: Optional[str] = None,
+        main_url: Optional[str] = None,
+        main_token: Optional[str] = None,
+    ):
         self.openmanus_root = Path(openmanus_root)
         self.python_executable = python_executable or sys.executable
+        self.main_url = main_url
+        self.main_token = main_token
 
     def start(
         self,
@@ -62,6 +71,11 @@ class SubprocessRuntime:
         ]
         if prompt:
             cmd.extend(["--prompt", str(prompt)])
+        # Workers need Main for connector_tool (and optional main_tool).
+        if self.main_url:
+            cmd.extend(["--main-url", str(self.main_url)])
+        if self.main_token:
+            cmd.extend(["--main-token", str(self.main_token)])
         proc = subprocess.Popen(cmd, cwd=str(self.openmanus_root))
         return WorkerHandle(
             pid=proc.pid,
@@ -107,19 +121,19 @@ class FirecrackerRuntime:
     ) -> WorkerHandle:
         raise NotImplementedError(
             "FirecrackerRuntime is not implemented yet. "
-            "Set ORCHESTRA_WORKER_RUNTIME=subprocess."
+            "Set [orchestra].worker_runtime = \"subprocess\" in config.toml."
         )
 
     def stop(self, handle: WorkerHandle) -> None:
         raise NotImplementedError(
             "FirecrackerRuntime is not implemented yet. "
-            "Set ORCHESTRA_WORKER_RUNTIME=subprocess."
+            "Set [orchestra].worker_runtime = \"subprocess\" in config.toml."
         )
 
     def is_alive(self, handle: Optional[WorkerHandle]) -> bool:
         raise NotImplementedError(
             "FirecrackerRuntime is not implemented yet. "
-            "Set ORCHESTRA_WORKER_RUNTIME=subprocess."
+            "Set [orchestra].worker_runtime = \"subprocess\" in config.toml."
         )
 
 
@@ -134,7 +148,12 @@ def build_worker_runtime(
         return SubprocessRuntime(
             openmanus_root=openmanus_root,
             python_executable=python_executable,
+            main_url=cfg.main_url,
+            main_token=cfg.main_token,
         )
     if cfg.worker_runtime == "firecracker":
-        return FirecrackerRuntime()
+        raise ValueError(
+            "worker_runtime 'firecracker' is not implemented yet. "
+            "Set [orchestra].worker_runtime = \"subprocess\" in config.toml."
+        )
     raise ValueError(f"Unknown worker_runtime: {cfg.worker_runtime}")

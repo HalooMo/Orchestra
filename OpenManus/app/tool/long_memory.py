@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
+from urllib.parse import urlparse
 
 from openai import AsyncOpenAI
 from pydantic import Field
@@ -13,6 +14,36 @@ from qdrant_client.models import Distance, PointIdsList, PointStruct, VectorPara
 
 from app.config import config
 from app.tool.base import BaseTool, ToolResult
+
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _is_loopback_qdrant_url(url: Optional[str]) -> bool:
+    """True when Qdrant URL points at this machine (must not use HTTP_PROXY)."""
+    if not url or not str(url).strip():
+        return True
+    try:
+        host = (urlparse(str(url).strip()).hostname or "").lower()
+    except Exception:
+        return False
+    return host in _LOOPBACK_HOSTS
+
+
+def _qdrant_client_kwargs(url: Optional[str]) -> Dict[str, Any]:
+    """Extra AsyncQdrantClient kwargs so local Qdrant bypasses system proxy.
+
+    qdrant-client forwards unknown kwargs to httpx; trust_env=False stops
+    HTTP_PROXY from hijacking localhost (empty 503). check_compatibility is
+    off for loopback because the sync version probe uses bare httpx.get and
+    still honors the proxy env.
+    """
+    if not _is_loopback_qdrant_url(url):
+        return {}
+    return {
+        "trust_env": False,
+        "check_compatibility": False,
+    }
 
 
 _LONG_MEMORY_DESCRIPTION = """Long-term memory backed by a per-agent Qdrant collection.
@@ -124,6 +155,7 @@ class LongMemory(BaseTool):
             self.client = AsyncQdrantClient(
                 url=settings.qdrant_url,
                 api_key=settings.qdrant_api_key or None,
+                **_qdrant_client_kwargs(settings.qdrant_url),
             )
         return self.client
 

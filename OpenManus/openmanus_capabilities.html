@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="UTF-8"><title>OpenManus // Capability Matrix</title>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;800&family=Rajdhani:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--c:#00f0ff;--m:#ff2bd6;--y:#ffe600;--bg:#05060f}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:#cfe9ff;font-family:Rajdhani,sans-serif;overflow-x:hidden;min-height:100vh}
+canvas{position:fixed;inset:0;z-index:0}
+.grid{position:fixed;inset:0;z-index:0;background:
+linear-gradient(transparent 95%,rgba(0,240,255,.12) 95%) 0 0/40px 40px,
+linear-gradient(90deg,transparent 95%,rgba(0,240,255,.12) 95%) 0 0/40px 40px;
+transform:perspective(500px) rotateX(60deg) translateY(30%);transform-origin:bottom;animation:mv 4s linear infinite;opacity:.5}
+@keyframes mv{to{background-position:0 40px,0 0}}
+main{position:relative;z-index:2;max-width:1150px;margin:auto;padding:60px 24px}
+h1{font-family:Orbitron;font-size:clamp(2.2rem,6vw,4.5rem);text-align:center;letter-spacing:6px;
+background:linear-gradient(90deg,var(--c),var(--m),var(--y));-webkit-background-clip:text;color:transparent;
+filter:drop-shadow(0 0 18px rgba(0,240,255,.5))}
+.sub{text-align:center;font-family:Orbitron;letter-spacing:8px;color:var(--c);opacity:.8;margin:10px 0 50px;font-size:.9rem}
+.sub span{animation:bl 1s steps(1) infinite}@keyframes bl{50%{opacity:0}}
+.core{display:flex;justify-content:center;margin-bottom:50px}
+.ring{width:220px;height:220px;border-radius:50%;border:2px solid var(--c);position:relative;display:grid;place-items:center;
+box-shadow:0 0 40px var(--c),inset 0 0 40px var(--m)}
+.ring::before,.ring::after{content:"";position:absolute;inset:-18px;border-radius:50%;border:2px dashed var(--m);animation:sp 12s linear infinite}
+.ring::after{inset:-36px;border:1px dotted var(--y);animation-duration:20s;animation-direction:reverse}
+@keyframes sp{to{transform:rotate(360deg)}}
+.ring b{font-family:Orbitron;font-size:3.2rem;color:#fff;text-shadow:0 0 20px var(--c)}
+.ring small{position:absolute;bottom:50px;font-family:Orbitron;letter-spacing:3px;color:var(--y);font-size:.7rem}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:22px}
+.card{background:rgba(10,20,40,.55);border:1px solid rgba(0,240,255,.3);padding:24px;backdrop-filter:blur(8px);
+clip-path:polygon(0 0,calc(100% - 22px) 0,100% 22px,100% 100%,22px 100%,0 calc(100% - 22px));
+transition:.3s;opacity:0;transform:translateY(30px);animation:in .7s forwards}
+.card:hover{border-color:var(--m);box-shadow:0 0 30px rgba(255,43,214,.35);transform:translateY(-4px)}
+@keyframes in{to{opacity:1;transform:none}}
+.card h3{font-family:Orbitron;color:var(--c);font-size:1.05rem;letter-spacing:2px;margin-bottom:10px}
+.card p{font-size:1.08rem;line-height:1.4;margin-bottom:14px}
+.bar{height:8px;background:rgba(255,255,255,.08);position:relative;overflow:hidden}
+.bar i{position:absolute;inset:0;width:0;background:linear-gradient(90deg,var(--c),var(--m));box-shadow:0 0 12px var(--c);animation:fill 1.8s .5s forwards}
+@keyframes fill{to{width:var(--v)}}
+.lv{display:flex;justify-content:space-between;font-family:Orbitron;font-size:.7rem;margin-bottom:6px;color:var(--y)}
+h2{font-family:Orbitron;margin:60px 0 20px;color:var(--m);letter-spacing:4px;text-shadow:0 0 12px var(--m)}
+.lim{border-left:3px solid var(--y);padding:12px 18px;margin:10px 0;background:rgba(255,230,0,.05);font-size:1.1rem}
+.verdict{margin-top:50px;padding:30px;border:1px solid var(--c);text-align:center;font-size:1.25rem;line-height:1.6;
+box-shadow:0 0 40px rgba(0,240,255,.2) inset}
+.verdict b{color:var(--c)}
+footer{text-align:center;margin-top:40px;font-family:Orbitron;font-size:.7rem;letter-spacing:4px;opacity:.5}
+</style></head><body>
+<canvas id="m"></canvas><div class="grid"></div>
+<main>
+<h1>OPENMANUS</h1>
+<div class="sub">// CAPABILITY MATRIX v2.0 · ОЦЕНКА ГИБКОСТИ<span>_</span></div>
+<div class="core"><div class="ring"><b id="cnt">0</b><small>FLEX INDEX</small></div></div>
+<div class="cards" id="cards"></div>
+<h2>⚠ ГРАНИЦЫ СИСТЕМЫ</h2>
+<div class="lim">Нет встроенного браузера-агента: веб-страницы открываю и обрабатываю через Python, но «кликать» по сайтам как человек не умею.</div>
+<div class="lim">Работаю в рамках локального окружения: доступ к сети, установленные пакеты и права зависят от вашей машины.</div>
+<div class="lim">Могу ошибаться. Код проверяю запуском, но важные решения стоит перепроверять.</div>
+<div class="lim">Без сохранения в долговременную память контекст между сессиями теряется.</div>
+<div class="verdict">ВЕРДИКТ: <b>высокая гибкость</b>. Главная сила — в <b>комбинации</b> инструментов:
+код + файлы + память + расписание + субагенты. Если нужного инструмента нет, я <b>создаю его сам</b>.</div>
+<footer>SYSTEM ONLINE · ГОТОВ К ЗАДАЧЕ</footer>
+</main>
+<script>
+const data=[
+["⌬ PYTHON-ЯДРО","Пишу и запускаю код: вычисления, парсинг, автоматизация, графики, работа с ОС.",95],
+["▤ ФАЙЛОВАЯ СИСТЕМА","Создаю, читаю и точечно редактирую файлы: код, конфиги, документы, HTML.",90],
+["◈ ДОЛГОВРЕМЕННАЯ ПАМЯТЬ","Векторная память (Qdrant): запоминаю факты и предпочтения между сессиями.",80],
+["⏱ TIMESPACE","Задачи по времени и интервалам: напоминания, запуск инструментов, фоновые задания.",75],
+["⚙ САМОМОДИФИКАЦИЯ","Создаю собственные инструменты прямо в работе, и они сохраняются надолго.",70],
+["☍ ОРКЕСТРАЦИЯ","Создаю и запускаю субагентов, распределяю части сложных задач.",85],
+["◐ ЯЗЫК И АНАЛИЗ","Русский, английский и другие языки. Тексты, объяснения, планирование, рассуждения.",92],
+["✦ ВЕБ-ИНТЕРФЕЙСЫ","Генерирую страницы, дашборды и визуализации и сразу открываю их в браузере.",88]];
+const c=document.getElementById('cards');
+data.forEach((d,i)=>{c.innerHTML+=`<div class="card" style="animation-delay:${i*.12}s"><h3>${d[0]}</h3><p>${d[1]}</p>
+<div class="lv"><span>LEVEL</span><span>${d[2]}%</span></div><div class="bar"><i style="--v:${d[2]}%"></i></div></div>`});
+let n=0,t=Math.round(data.reduce((a,d)=>a+d[2],0)/data.length);const el=document.getElementById('cnt');
+const iv=setInterval(()=>{el.textContent=++n;if(n>=t)clearInterval(iv)},25);
+const cv=document.getElementById('m'),x=cv.getContext('2d');
+function rs(){cv.width=innerWidth;cv.height=innerHeight}rs();onresize=rs;
+const ch='01アイウエオカキクケコABCDEF<>/{}';let drops=Array(200).fill(0);
+setInterval(()=>{x.fillStyle='rgba(5,6,15,.08)';x.fillRect(0,0,cv.width,cv.height);x.fillStyle='rgba(0,240,255,.35)';x.font='14px monospace';
+drops.forEach((y,i)=>{x.fillText(ch[Math.random()*ch.length|0],i*16,y*16);drops[i]=y*16>cv.height&&Math.random()>.975?0:y+1})},50);
+</script></body></html>

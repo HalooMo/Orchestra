@@ -20,7 +20,11 @@ _tool_pkg = types.ModuleType("app.tool")
 _tool_pkg.__path__ = [str(Path(__file__).resolve().parents[2] / "app" / "tool")]
 sys.modules["app.tool"] = _tool_pkg
 
-from app.tool.long_memory import LongMemory  # noqa: E402
+from app.tool.long_memory import (  # noqa: E402
+    LongMemory,
+    _is_loopback_qdrant_url,
+    _qdrant_client_kwargs,
+)
 
 
 VECTOR_SIZE = 32
@@ -191,3 +195,37 @@ async def test_build_index_text_truncates():
     text = build_index_text(entries, max_chars=40)
     assert len(text) <= 40
     assert text.endswith("...")
+
+
+def test_loopback_qdrant_bypasses_proxy_kwargs():
+    assert _is_loopback_qdrant_url("http://localhost:6333") is True
+    assert _is_loopback_qdrant_url("http://127.0.0.1:6333") is True
+    assert _is_loopback_qdrant_url(None) is True
+    assert _is_loopback_qdrant_url("https://qdrant.example.com") is False
+
+    local = _qdrant_client_kwargs("http://127.0.0.1:6333")
+    assert local == {"trust_env": False, "check_compatibility": False}
+
+    remote = _qdrant_client_kwargs("https://qdrant.cloud.example")
+    assert remote == {}
+
+
+@pytest.mark.asyncio
+async def test_get_client_uses_trust_env_false_for_local(
+    long_memory_settings, monkeypatch
+):
+    import app.tool.long_memory as lm_mod
+
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(lm_mod, "AsyncQdrantClient", FakeClient)
+    tool = LongMemory(agent_id="proxy_check")
+    client = await tool._get_client()
+    assert isinstance(client, FakeClient)
+    assert captured.get("trust_env") is False
+    assert captured.get("check_compatibility") is False
+    assert captured.get("url") == "http://localhost:6333"

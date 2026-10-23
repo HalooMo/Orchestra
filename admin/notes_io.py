@@ -35,7 +35,13 @@ class NotesIO:
         if not self.path.exists():
             return []
         raw = json.loads(self.path.read_text(encoding="utf-8"))
-        notes = raw.get("notes", [])
+        # Canonical: {"notes": [...]}; legacy bare array also accepted.
+        if isinstance(raw, list):
+            notes = raw
+        elif isinstance(raw, dict):
+            notes = raw.get("notes", [])
+        else:
+            notes = []
         if not isinstance(notes, list):
             raise ValueError("notes.json must contain a 'notes' array")
         return notes

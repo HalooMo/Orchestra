@@ -39,3 +39,4 @@ class AgentRegistry:
         if record:
             record.status = "stopped"
             record.process = None
+            record.pid = None

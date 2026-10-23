@@ -117,32 +117,66 @@ async def test_tool_images_follow_the_tool_result_as_user_messages():
 
 
 @pytest.mark.asyncio
-async def test_manus_enables_cli_mcp_by_default(monkeypatch):
+async def test_browser_use_comes_from_catalog_env_from(monkeypatch):
+    """browser_use is catalog+profile ref; env_from pulls host env (not OPENAI_API_KEY)."""
+    from app.mcp.resolve import load_catalog, resolve_mcp_servers
+    from app.mcp.runtime import McpRuntime
+    from app.mcp.adapters.local import LocalMcpAdapter
+    from app.mcp.adapters.remote import RemoteMcpAdapter
+
     calls = []
 
-    async def record_connection(self, *args, **kwargs):
-        calls.append((args, kwargs))
+    class Host:
+        async def connect_mcp_server(self, *args, **kwargs):
+            calls.append((args, kwargs))
+
+        async def disconnect_mcp_server(self, server_id: str = ""):
+            return None
 
     monkeypatch.delenv("OPENMANUS_DISABLE_BROWSER_USE", raising=False)
     monkeypatch.setenv("BROWSER_USE_API_KEY", "bu_test")
     monkeypatch.setenv("BU_CDP_URL", "http://127.0.0.1:9237")
     monkeypatch.setenv("OPENAI_API_KEY", "must-not-be-forwarded")
+
+    resolved = resolve_mcp_servers(
+        {"browser_use": {"ref": "browser_use"}},
+        catalog=load_catalog(),
+    )
+    defn = resolved["browser_use"]
+    assert defn.command == "uvx"
+    assert defn.args == ["browser-use", "--cli-mcp"]
+    assert defn.tool_prefix is False
+    assert defn.env == {
+        "BROWSER_USE_API_KEY": "bu_test",
+        "BU_CDP_URL": "http://127.0.0.1:9237",
+    }
+    assert "OPENAI_API_KEY" not in defn.env
+
+    from app.mcp.resolve import server_def_to_legacy_dict
+
+    runtime = McpRuntime(LocalMcpAdapter(Host()), RemoteMcpAdapter())
+    await runtime.attach({"browser_use": server_def_to_legacy_dict(defn)})
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args[0] == "uvx"
+    assert args[1] == "browser_use"
+    assert kwargs["use_stdio"] is True
+    assert kwargs["stdio_args"] == ["browser-use", "--cli-mcp"]
+    assert kwargs["tool_name_prefix"] is False
+    assert kwargs["stdio_env"] == {
+        "BROWSER_USE_API_KEY": "bu_test",
+        "BU_CDP_URL": "http://127.0.0.1:9237",
+    }
+
+
+@pytest.mark.asyncio
+async def test_initialize_mcp_servers_no_auto_browser_use(monkeypatch):
+    calls = []
+
+    async def record_connection(self, *args, **kwargs):
+        calls.append((args, kwargs))
+
     monkeypatch.setattr(manus_module.config.mcp_config, "servers", {})
     monkeypatch.setattr(manus_module.Manus, "connect_mcp_server", record_connection)
-
     await manus_module.Manus.model_construct().initialize_mcp_servers()
-
-    assert calls == [
-        (
-            ("uvx", "browser_use"),
-            {
-                "use_stdio": True,
-                "stdio_args": ["browser-use", "--cli-mcp"],
-                "tool_name_prefix": False,
-                "stdio_env": {
-                    "BROWSER_USE_API_KEY": "bu_test",
-                    "BU_CDP_URL": "http://127.0.0.1:9237",
-                },
-            },
-        )
-    ]
+    assert calls == []

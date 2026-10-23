@@ -67,5 +67,11 @@ class ToolJobRegistry:
         record.finished_at = utc_now_iso()
         return record
 
-    def as_dict(self) -> Dict[str, Dict[str, Any]]:
-        return {job_id: record.to_public_dict() for job_id, record in self.jobs.items()}
+    def as_dict(
+        self, *, include_finished: bool = False
+    ) -> Dict[str, Dict[str, Any]]:
+        out: Dict[str, Dict[str, Any]] = {}
+        for job_id, record in self.jobs.items():
+            if include_finished or record.status == "running":
+                out[job_id] = record.to_public_dict()
+        return out

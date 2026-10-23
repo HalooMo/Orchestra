@@ -14,6 +14,9 @@ from app.tool.main_transport import MainTransport, QueueTransport
 _CHILD_MANAGE_DESCRIPTION = (
     "Manage worker agents via Main (create/start/stop/delete/list_workers). "
     "create needs environment: description, rules, tools; optional mcpServers and prompt. "
+    "For Higgsfield remote MCP set mcpServers.higgsfield "
+    "{type:remote, url:https://mcp.higgsfield.ai/mcp, auth:oauth, "
+    "connector_id:higgsfield_main} or include_higgsfield_mcp:true. "
     "list_workers returns the full Main registry {agent_id: status}. "
     "Only the orchestrator has this tool."
 )
@@ -41,7 +44,8 @@ class ChildManage(BaseTool):
                 "type": "object",
                 "description": (
                     "Required for create: description, rules, tools (list of names). "
-                    "Optional mcpServers object."
+                    "Optional mcpServers object and/or include_higgsfield_mcp (bool) "
+                    "to write agents/{id}/mcp.json with higgsfield_main remote."
                 ),
             },
             "prompt": {
@@ -81,8 +85,9 @@ class ChildManage(BaseTool):
         transport = self._get_transport()
         if transport is None:
             return self.fail_response(
-                "ChildManage is not bound to Main "
-                "(pass transport, main_url, or cmd_queue/reply_queue)."
+                "ChildManage is not bound to Main. "
+                "Start the orchestrator with --main-url or [orchestra].main_url "
+                "(or pass cmd_queue+reply_queue / transport in tests)."
             )
 
         action = (action or "").strip().lower()

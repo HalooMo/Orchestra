@@ -46,7 +46,7 @@ Actions:
 - update: change an existing custom tool
 - delete: remove a custom tool
 - list: show custom tools created via main_tool
-- list_active_tools: Timer run_tool jobs from Main registry (needs transport/Queue/HTTP)
+- list_active_tools: Timer run_tool jobs from Main (running by default; include_finished=true for history)
 
 Tools are saved to agents/{agent_id}/dynamic_tools.json and reloaded on start.
 Code must assign to variable `result`. Example:
@@ -122,6 +122,13 @@ class MainTool(BaseTool):
                 "type": "string",
                 "description": (
                     "Python body that sets `result`. Uses tool args as local variables."
+                ),
+            },
+            "include_finished": {
+                "type": "boolean",
+                "description": (
+                    "For list_active_tools: if true, include finished jobs; "
+                    "default false (running only)."
                 ),
             },
         },
@@ -287,12 +294,13 @@ class MainTool(BaseTool):
         description: Optional[str] = None,
         parameters: Optional[dict] = None,
         code: Optional[str] = None,
+        include_finished: bool = False,
         **kwargs: Any,
     ) -> ToolResult:
         action = (action or "").strip().lower()
         try:
             if action == "list_active_tools":
-                return self._list_active_tools()
+                return self._list_active_tools(include_finished=include_finished)
             if self.tool_collection is None:
                 return self.fail_response(
                     "MainTool is not bound to a ToolCollection. Call bind(collection) first."
@@ -312,12 +320,13 @@ class MainTool(BaseTool):
         except Exception as exc:  # noqa: BLE001
             return self.fail_response(f"MainTool error: {exc}")
 
-    def _list_active_tools(self) -> ToolResult:
+    def _list_active_tools(self, *, include_finished: bool = False) -> ToolResult:
         transport = self._get_transport()
         if transport is None:
             return self.fail_response(
-                "MainTool list_active_tools needs Main transport "
-                "(bind_transport, bind_queues, or main_url)."
+                "MainTool list_active_tools needs Main transport. "
+                "Start the orchestrator with --main-url or [orchestra].main_url "
+                "(or bind_transport / bind_queues in tests)."
             )
         request_id = str(uuid.uuid4())
         message = {
@@ -325,6 +334,7 @@ class MainTool(BaseTool):
             "source": "main_tool",
             "action": "list_active_tools",
             "agent_id": None,
+            "include_finished": bool(include_finished),
         }
         try:
             reply = transport.request(message)
@@ -345,6 +355,7 @@ class MainTool(BaseTool):
                 "action": "list_active_tools",
                 "status": "success",
                 "request_id": request_id,
+                "include_finished": bool(include_finished),
                 "tools": tools,
             }
         )

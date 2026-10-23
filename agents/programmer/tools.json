@@ -1,0 +1,9 @@
+{
+  "tools": [
+    "python_execute",
+    "str_replace_editor",
+    "ask_human",
+    "long_memory",
+    "terminate"
+  ]
+}

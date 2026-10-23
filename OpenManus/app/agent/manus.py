@@ -1,9 +1,13 @@
-import os
 from typing import Any, Dict, List, Optional
 
 from pydantic import Field
 
-from app.agent.profile import AgentProfile, ProfileError, load_profile
+from app.agent.profile import (
+    AgentProfile,
+    ProfileError,
+    load_profile,
+    resolve_profile_mcp_legacy,
+)
 from app.agent.toolcall import ToolCallAgent
 from app.config import config
 from app.logger import logger
@@ -12,10 +16,13 @@ from app.schema import Message
 from app.tool import Terminate, ToolCollection
 from app.tool.ask_human import AskHuman
 from app.tool.child_manage import ChildManage
+from app.tool.connector_tool import ConnectorTool
 from app.tool.long_memory import LongMemory
 from app.tool.main_tool import MainTool
 from app.tool.main_transport import resolve_main_transport
 from app.tool.mcp import MCPClients, MCPClientTool
+from app.tool.mcp_connector import McpConnector
+from app.tool.media_tool import MediaTool
 from app.tool.python_execute import PythonExecute
 from app.tool.str_replace_editor import StrReplaceEditor
 from app.tool.time_space import TimeSpace
@@ -23,26 +30,12 @@ from app.tool.web_search import WebSearch
 
 
 _BROWSER_USE_SERVER_ID = "browser_use"
-_BROWSER_USE_COMMAND = "uvx"
-_BROWSER_USE_ARGS = ["browser-use", "--cli-mcp"]
-_BROWSER_USE_ENV_VARS = (
-    "BROWSER_USE_API_KEY",
-    "BROWSER_USE_CLOUD_API_URL",
-    "BU_BROWSER_ID",
-    "BU_CDP_URL",
-    "BU_CDP_WS",
-    "BU_NAME",
-)
 _BROWSER_USE_TRANSPORT_INSTRUCTIONS = """\
 Browser Use CLI 3.0 is exposed here as MCP tools. When the Browser Use skill
 shows `browser-use <<'PY'`, pass the Python body to `browser_exec` instead.
 Use `browser_screenshot` when visual inspection is needed. Both tools use the
 same persistent browser-harness session as CLI 3.0.
 """
-
-
-def _browser_use_env() -> Dict[str, str]:
-    return {name: value for name in _BROWSER_USE_ENV_VARS if (value := os.getenv(name))}
 
 
 def _default_manus_tools() -> ToolCollection:
@@ -52,10 +45,45 @@ def _default_manus_tools() -> ToolCollection:
         AskHuman(),
         LongMemory(agent_id="manus"),
         TimeSpace(),
+        ConnectorTool(),
         Terminate(),
     )
     tools.add_tool(MainTool(agent_id="manus").bind(tools))
     return tools
+
+
+def _bind_main_transport(
+    instance: "Manus",
+    transport: Any,
+    *,
+    remote_mcp: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> None:
+    """Attach Main transport to tools that need it; ensure mcp_connector when Main is up.
+
+    remote_mcp is ignored here — remote servers are registered only via McpRuntime
+    (RemoteMcpAdapter → mcp_connector.set_remote_servers).
+    """
+    del remote_mcp  # API kept for callers; Runtime owns remote registration.
+    main = instance.available_tools.get_tool("main_tool")
+    if isinstance(main, MainTool):
+        main.bind_transport(transport)
+    conn = instance.available_tools.get_tool("connector_tool")
+    if isinstance(conn, ConnectorTool):
+        conn.bind_transport(transport)
+
+    mcp_conn = instance.available_tools.get_tool("mcp_connector")
+    if mcp_conn is None:
+        mcp_conn = McpConnector()
+        instance.available_tools.add_tool(mcp_conn)
+    if isinstance(mcp_conn, McpConnector):
+        mcp_conn.bind_transport(transport)
+
+    media = instance.available_tools.get_tool("media_tool")
+    if media is None:
+        media = MediaTool()
+        instance.available_tools.add_tool(media)
+    if isinstance(media, MediaTool):
+        media.bind_transport(transport)
 
 
 def _tools_from_profile(profile: AgentProfile) -> ToolCollection:
@@ -64,6 +92,10 @@ def _tools_from_profile(profile: AgentProfile) -> ToolCollection:
     if "terminate" not in names:
         names.append("terminate")
         logger.warning("Profile %s: auto-added 'terminate'", profile.agent_id)
+    # Workers need connector_tool for Connector+action via Main.
+    if "connector_tool" not in names:
+        names.append("connector_tool")
+        logger.warning("Profile %s: auto-added 'connector_tool'", profile.agent_id)
 
     builders = {
         "terminate": Terminate,
@@ -73,6 +105,9 @@ def _tools_from_profile(profile: AgentProfile) -> ToolCollection:
         "long_memory": lambda: LongMemory(agent_id=profile.agent_id),
         "web_search": WebSearch,
         "time_space": TimeSpace,
+        "connector_tool": ConnectorTool,
+        "mcp_connector": McpConnector,
+        "media_tool": MediaTool,
     }
 
     collected = []
@@ -150,7 +185,26 @@ class Manus(ToolCallAgent):
         default_factory=dict
     )  # server_id -> url/command
     mcp_instruction_servers: set[str] = Field(default_factory=set, exclude=True)
+    mcp_runtime: Any = Field(default=None, exclude=True)
     _initialized: bool = False
+
+    async def _attach_mcp_runtime(self) -> None:
+        """Build/attach McpRuntime for profile_mcp_servers (local + remote).
+
+        Never raises — a broken MCP must not prevent agent create().
+        """
+        from app.mcp.runtime import McpRuntime
+
+        try:
+            mcp_conn = self.available_tools.get_tool("mcp_connector")
+            if not isinstance(mcp_conn, McpConnector):
+                mcp_conn = None
+            runtime = McpRuntime.for_manus(self, mcp_conn)
+            self.mcp_runtime = runtime
+            if self.profile_mcp_servers:
+                await runtime.attach(self.profile_mcp_servers)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("_attach_mcp_runtime failed (agent continues): %s", exc)
 
     @classmethod
     async def create(cls, **kwargs) -> "Manus":
@@ -168,6 +222,24 @@ class Manus(ToolCallAgent):
         main_token = kwargs.pop("main_token", None)
         main_timeout = float(kwargs.pop("main_timeout", 30.0))
 
+        if main_url is None or main_token is None:
+            from app.orchestra_settings import load_orchestra_settings
+
+            orch = load_orchestra_settings()
+            if main_url is None:
+                main_url = orch.main_url or None
+            if main_token is None:
+                main_token = orch.main_token
+
+        transport = resolve_main_transport(
+            main_url=main_url,
+            cmd_queue=cmd_queue,
+            reply_queue=reply_queue,
+            timeout=main_timeout,
+            http_client=main_http_client,
+            auth_token=main_token,
+        )
+
         if agent_id:
             profile = load_profile(agent_id)
             kwargs.setdefault("name", profile.agent_id)
@@ -175,75 +247,41 @@ class Manus(ToolCallAgent):
             kwargs["agent_id"] = profile.agent_id
             kwargs["system_prompt"] = profile.rules
             kwargs["available_tools"] = _tools_from_profile(profile)
-            kwargs["profile_mcp_servers"] = profile.mcp_servers
+            # Catalog refs + legacy → normalized dicts (stdio/sse/remote).
+            resolved_mcp = resolve_profile_mcp_legacy(profile.agent_id)
+            kwargs["profile_mcp_servers"] = resolved_mcp
             instance = cls(**kwargs)
-            await instance.initialize_profile_mcp_servers()
+            if transport is not None:
+                _bind_main_transport(instance, transport)
+            await instance._attach_mcp_runtime()
         else:
             # Default orchestrator memory id for LongMemory + hook C
             kwargs.setdefault("agent_id", "manus")
+            # agents/manus/mcp.json via catalog (refs) or legacy inline
+            orchestrator_mcp = resolve_profile_mcp_legacy("manus")
+            if orchestrator_mcp:
+                kwargs["profile_mcp_servers"] = orchestrator_mcp
             instance = cls(**kwargs)
-            transport = resolve_main_transport(
-                main_url=main_url,
-                cmd_queue=cmd_queue,
-                reply_queue=reply_queue,
-                timeout=main_timeout,
-                http_client=main_http_client,
-                auth_token=main_token,
-            )
             if transport is not None:
                 instance.available_tools.add_tool(
                     ChildManage(transport=transport, timeout=main_timeout)
                 )
-                main = instance.available_tools.get_tool("main_tool")
-                if isinstance(main, MainTool):
-                    main.bind_transport(transport)
-            await instance.initialize_mcp_servers()
+                _bind_main_transport(instance, transport)
+            # Profile/catalog MCP (browser_use, higgsfield, …) via Runtime first.
+            await instance._attach_mcp_runtime()
+            # Legacy OpenManus config.toml [mcp] servers only (no auto browser_use).
+            if config.mcp_config.servers:
+                await instance.initialize_mcp_servers()
         _load_persisted_main_tools(instance)
         instance._initialized = True
         return instance
 
     async def initialize_profile_mcp_servers(self) -> None:
-        """Connect only MCP servers listed in the agent profile (no global/browser-use)."""
-        for server_id, server_config in self.profile_mcp_servers.items():
-            try:
-                stype = server_config.get("type")
-                if stype == "sse":
-                    url = server_config.get("url")
-                    if url:
-                        await self.connect_mcp_server(url, server_id)
-                        logger.info("Profile MCP connected (sse): %s", server_id)
-                elif stype == "stdio":
-                    command = server_config.get("command")
-                    if command:
-                        await self.connect_mcp_server(
-                            command,
-                            server_id,
-                            use_stdio=True,
-                            stdio_args=server_config.get("args") or [],
-                            tool_name_prefix=True,
-                        )
-                        logger.info("Profile MCP connected (stdio): %s", server_id)
-            except Exception as e:
-                logger.error("Failed profile MCP %s: %s", server_id, e)
+        """Attach profile MCP via McpRuntime (stdio/sse local, remote via Main)."""
+        await self._attach_mcp_runtime()
 
     async def initialize_mcp_servers(self) -> None:
-        """Initialize connections to configured MCP servers."""
-        if _BROWSER_USE_SERVER_ID not in config.mcp_config.servers and os.getenv(
-            "OPENMANUS_DISABLE_BROWSER_USE", ""
-        ).lower() not in {"1", "true", "yes"}:
-            try:
-                await self.connect_mcp_server(
-                    _BROWSER_USE_COMMAND,
-                    _BROWSER_USE_SERVER_ID,
-                    use_stdio=True,
-                    stdio_args=_BROWSER_USE_ARGS,
-                    tool_name_prefix=False,
-                    stdio_env=_browser_use_env(),
-                )
-                logger.info("Connected to Browser Use CLI 3.0 through MCP")
-            except Exception as e:
-                logger.error(f"Failed to connect to Browser Use CLI 3.0: {e}")
-
+        """Connect MCP servers listed in OpenManus config.toml [mcp] (legacy)."""
         for server_id, server_config in config.mcp_config.servers.items():
             try:
                 if server_config.type == "sse":
@@ -260,11 +298,6 @@ class Manus(ToolCallAgent):
                             use_stdio=True,
                             stdio_args=server_config.args,
                             tool_name_prefix=server_id != _BROWSER_USE_SERVER_ID,
-                            stdio_env=(
-                                _browser_use_env()
-                                if server_id == _BROWSER_USE_SERVER_ID
-                                else None
-                            ),
                         )
                         logger.info(
                             f"Connected to MCP server {server_id} using command {server_config.command}"
@@ -340,7 +373,14 @@ class Manus(ToolCallAgent):
         """Clean up Manus agent resources."""
         # Disconnect from all MCP servers only if we were initialized
         if self._initialized:
-            await self.disconnect_mcp_server()
+            if self.mcp_runtime is not None:
+                try:
+                    await self.mcp_runtime.detach()
+                except Exception as exc:  # noqa: BLE001
+                    logger.error("mcp_runtime.detach failed: %s", exc)
+                self.mcp_runtime = None
+            else:
+                await self.disconnect_mcp_server()
             self._initialized = False
 
     async def think(self) -> bool:

@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "fetch": { "ref": "fetch" },
+    "github": { "ref": "github" },
+    "git": { "ref": "git" }
+  }
+}

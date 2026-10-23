@@ -1,6 +1,7 @@
 """TimeSpace tool: CRUD for scheduled notes in config/notes.json.
 
-Does not execute events — that belongs to a future administrator loop.
+Execution is done by NotesTimer inside Orchestra Main (admin.api lifespan),
+not by this tool. TimeSpace only create/update/delete/list/get notes.
 """
 
 from __future__ import annotations
@@ -21,14 +22,17 @@ from app.tool.base import BaseTool, ToolResult
 DEFAULT_NOTES_PATH = PROJECT_ROOT / "config" / "notes.json"
 _ID_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")
 _EVENT_TYPES = frozenset({"time", "interval"})
-_ACTION_TYPES = frozenset({"start", "stop", "delete", "run_tool", "notify"})
+_ACTION_TYPES = frozenset(
+    {"start", "stop", "delete", "run_tool", "notify", "orchestrator_task"}
+)
 _MIN_INTERVAL_SECONDS = 1
 
 _TIME_SPACE_DESCRIPTION = (
     "CRUD for TimeSpace notes in config/notes.json (event → action). "
     "Events: time (UTC at) or interval (every_seconds >= 1). "
-    "action_spec types: start|stop|delete (need agent_id), run_tool, notify. "
-    "Does not execute notes — only create/update/delete/list/get."
+    "action_spec types: start|stop|delete (need agent_id), run_tool, notify, "
+    "orchestrator_task (prompt → Main orchestrator inbox). "
+    "Does not execute notes — Main's NotesTimer fires due events."
 )
 
 
@@ -135,7 +139,8 @@ class TimeSpace(BaseTool):
                 "type": "object",
                 "description": (
                     "Note action (action_spec). Types: start|stop|delete (agent_id required; "
-                    "start may include prompt/message), run_tool (tool_name + tool_args), notify."
+                    "start may include prompt/message), run_tool (tool_name + tool_args), "
+                    "notify, orchestrator_task (requires prompt or message)."
                 ),
             },
         },
@@ -221,6 +226,13 @@ class TimeSpace(BaseTool):
             tool_name = action_spec.get("tool_name")
             if not tool_name or not isinstance(tool_name, str):
                 return "action_spec.type=run_tool requires action_spec.tool_name"
+        if atype == "orchestrator_task":
+            prompt = action_spec.get("prompt") or action_spec.get("message")
+            if not prompt or not isinstance(prompt, str) or not prompt.strip():
+                return (
+                    "action_spec.type=orchestrator_task requires "
+                    "action_spec.prompt (or message)"
+                )
         return None
 
     def _normalize_event(self, event: dict) -> dict:

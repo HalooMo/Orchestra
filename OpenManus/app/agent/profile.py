@@ -36,6 +36,39 @@ class AgentProfile:
     path: Path = field(default_factory=Path)
 
 
+def load_mcp_servers(agent_id: str) -> Dict[str, Dict[str, Any]]:
+    """Load raw agents/{id}/mcp.json mcpServers (refs and/or legacy).
+
+    Prefer app.mcp.resolve.resolve_agent_mcp for catalog-merged defs.
+    """
+    mcp_path = agents_root() / agent_id / "mcp.json"
+    if not mcp_path.is_file():
+        return {}
+    mcp_data = json.loads(mcp_path.read_text(encoding="utf-8"))
+    raw = mcp_data.get("mcpServers") or {}
+    if not isinstance(raw, dict):
+        raise ProfileError("mcp.json: mcpServers must be an object")
+    return raw
+
+
+def resolve_profile_mcp_legacy(
+    agent_id: str,
+) -> Dict[str, Dict[str, Any]]:
+    """Resolve profile MCP (catalog refs + legacy) → dicts for Manus/mcp_connector."""
+    from app.mcp.resolve import resolve_agent_mcp, resolved_as_legacy_map
+
+    return resolved_as_legacy_map(resolve_agent_mcp(agent_id))
+
+
+def resolve_profile_mcp_remote_legacy(
+    agent_id: str,
+) -> Dict[str, Dict[str, Any]]:
+    """Only transport=remote entries, legacy dict shape."""
+    from app.mcp.resolve import remote_only_legacy_map, resolve_agent_mcp
+
+    return remote_only_legacy_map(resolve_agent_mcp(agent_id))
+
+
 def load_profile(agent_id: str) -> AgentProfile:
     root = agents_root() / agent_id
     if not root.is_dir():

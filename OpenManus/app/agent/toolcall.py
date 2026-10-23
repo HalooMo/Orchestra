@@ -274,11 +274,14 @@ class ToolCallAgent(ReActAgent):
         if hasattr(result, "error") and result.error:
             return
 
+        action = (args.get("action") or "").strip().lower()
+        if action not in {"create", "start", "stop", "delete"}:
+            return
+
         long_memory = self.available_tools.get_tool("long_memory")
         if long_memory is None:
             return
 
-        action = args.get("action")
         worker_id = args.get("agent_id")
         content = (
             f"Worker lifecycle via child_manage: action={action}, "
