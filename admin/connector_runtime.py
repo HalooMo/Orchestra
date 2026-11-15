@@ -36,6 +36,40 @@ TELEGRAM_FILE_ACTIONS = (
 # Same action names as Telegram — UI stores a downloadable media_urls entry.
 UI_FILE_ACTIONS = TELEGRAM_FILE_ACTIONS
 
+# Duplicated in OpenManus/app/tool/connector_tool.py — keep texts in sync.
+_SEND_PARAMS_EXAMPLES = (
+    "Examples: "
+    'ui_desktop file → {"operation":"execute","connector_id":"ui_desktop",'
+    '"action":"send_document","params":{"path":"<abs path under workspace>"}}; '
+    'Telegram file → {"operation":"execute","connector_id":"<tg_id>",'
+    '"action":"send_document","params":{"chat_id":"<id>","media_id":"<uuid>"}}.'
+)
+
+
+def _has_media_source(params: Dict[str, Any]) -> bool:
+    urls = params.get("media_urls")
+    if isinstance(urls, list) and any(str(u).strip() for u in urls):
+        return True
+    for key in ("media_id", "path", "url"):
+        val = params.get(key)
+        if val is not None and str(val).strip():
+            return True
+    return False
+
+
+def _send_message_text_error() -> ValueError:
+    return ValueError(
+        "send_message requires non-empty params.text. " + _SEND_PARAMS_EXAMPLES
+    )
+
+
+def _file_send_media_error(action: str) -> ValueError:
+    return ValueError(
+        f"{action} requires params.media_id, path, url, or media_urls. "
+        + _SEND_PARAMS_EXAMPLES
+    )
+
+
 _default_resolver = CredentialResolver()
 _telegram_http: Optional[TelegramHttpPost] = None
 _telegram_http_get: Optional[TelegramHttpGet] = None
@@ -117,6 +151,7 @@ def execute_connector_action(
     params: Optional[Dict[str, Any]] = None,
     resolver: Optional[CredentialResolver] = None,
     chat_sessions: Any = None,
+    inbound_dialogue: Any = None,
     media_store: Optional[MediaStore] = None,
     sandbox_roots: Optional[list[Path]] = None,
     public_base: Optional[str] = None,
@@ -152,6 +187,7 @@ def execute_connector_action(
         connector_id=cid,
         auth_kind=rec.auth_kind,
         chat_sessions=chat_sessions,
+        inbound_dialogue=inbound_dialogue,
         media_store=media_store,
         sandbox_roots=sandbox_roots,
         public_base=public_base,
@@ -165,6 +201,7 @@ def deliver_inbound_reply(
     text: str,
     chat_id: Optional[str] = None,
     resolver: Optional[CredentialResolver] = None,
+    inbound_dialogue: Any = None,
 ) -> Dict[str, Any]:
     """Auto-reply for inbound tasks. Always uses action send_message.
 
@@ -201,6 +238,7 @@ def deliver_inbound_reply(
         connector_id=cid,
         auth_kind=rec.auth_kind,
         chat_sessions=None,
+        inbound_dialogue=inbound_dialogue,
     )
 
 
@@ -214,6 +252,7 @@ def _dispatch_adapter(
     connector_id: str,
     auth_kind: str,
     chat_sessions: Any = None,
+    inbound_dialogue: Any = None,
     media_store: Optional[MediaStore] = None,
     sandbox_roots: Optional[list[Path]] = None,
     public_base: Optional[str] = None,
@@ -232,6 +271,7 @@ def _dispatch_adapter(
             connector_type=connector_type,
             media_store=media_store,
             sandbox_roots=sandbox_roots,
+            inbound_dialogue=inbound_dialogue,
         )
 
     # Electron / desktop Orchestra Agent UI (local chat sessions).
@@ -264,7 +304,7 @@ def _dispatch_adapter(
         if text is None:
             text = params.get("message")
         if not isinstance(text, str) or not text.strip():
-            raise ValueError("send_message requires non-empty params.text")
+            raise _send_message_text_error()
         return {
             "action": "send_message",
             "connector_id": connector_id,
@@ -371,7 +411,7 @@ def _ui_action(
         if text is None:
             text = params.get("message")
         if not isinstance(text, str) or not text.strip():
-            raise ValueError("send_message requires non-empty params.text")
+            raise _send_message_text_error()
         session = chat_sessions.append_assistant(
             text.strip(),
             session_id=session_id,
@@ -385,6 +425,8 @@ def _ui_action(
         }
 
     if action in UI_FILE_ACTIONS:
+        if not _has_media_source(params):
+            raise _file_send_media_error(action)
         urls = _resolve_ui_media_urls(
             params,
             media_store=media_store,
@@ -392,9 +434,7 @@ def _ui_action(
             public_base=public_base or "http://127.0.0.1:8000",
         )
         if not urls:
-            raise ValueError(
-                f"{action} requires params.media_id, path, url, or media_urls"
-            )
+            raise _file_send_media_error(action)
         caption = params.get("caption")
         if caption is None:
             caption = params.get("text") or params.get("message")
@@ -430,6 +470,7 @@ def _telegram_action(
     connector_type: str,
     media_store: Optional[MediaStore] = None,
     sandbox_roots: Optional[list[Path]] = None,
+    inbound_dialogue: Any = None,
 ) -> Dict[str, Any]:
     token = credentials.token
     http = _telegram_http
@@ -449,20 +490,33 @@ def _telegram_action(
         if chat_id is None:
             raise ValueError("telegram send_message requires params.chat_id")
         if not isinstance(text, str) or not text.strip():
-            raise ValueError("send_message requires non-empty params.text")
+            raise _send_message_text_error()
+        body = text.strip()
         out = send_telegram_message(
             token,
             chat_id=str(chat_id),
-            text=text.strip(),
+            text=body,
             http_post=http,
         )
         out.update(meta_base)
+        if inbound_dialogue is not None:
+            try:
+                inbound_dialogue.append(
+                    connector_id,
+                    str(chat_id),
+                    role="assistant",
+                    content=body,
+                )
+            except Exception:
+                pass
         return out
 
     if action in TELEGRAM_FILE_ACTIONS:
         chat_id = params.get("chat_id")
         if chat_id is None:
             raise ValueError(f"telegram {action} requires params.chat_id")
+        if not _has_media_source(params):
+            raise _file_send_media_error(action)
         store = media_store or MediaStore()
         roots = sandbox_roots or telegram_file_sandbox_roots()
         data, filename, mime = resolve_outbound_file_bytes(

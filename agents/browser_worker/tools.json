@@ -1,0 +1,6 @@
+{
+  "tools": [
+    "ask_human",
+    "terminate"
+  ]
+}

@@ -136,10 +136,22 @@ def test_main_service_uses_injected_runtime(tmp_path, monkeypatch):
         worker_runtime=fake,  # type: ignore[arg-type]
         settings=MainSettings(worker_runtime="subprocess"),
     )
-    reply = svc.handle({"request_id": "1", "action": "start", "agent_id": "w"})
+    no_prompt = svc.handle({"request_id": "0", "action": "start", "agent_id": "w"})
+    assert no_prompt["status"] == "failed"
+    assert "prompt" in (no_prompt.get("error") or "").lower()
+    assert fake.started == []
+
+    reply = svc.handle(
+        {
+            "request_id": "1",
+            "action": "start",
+            "agent_id": "w",
+            "prompt": "do the thing; origin ui_desktop",
+        }
+    )
     assert reply["status"] == "success"
     assert reply["pid"] == 7
-    assert fake.started == [("w", None)]
+    assert fake.started == [("w", "do the thing; origin ui_desktop")]
 
     stop = svc.handle({"request_id": "2", "action": "stop", "agent_id": "w"})
     assert stop["status"] == "success"

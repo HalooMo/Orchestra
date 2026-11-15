@@ -62,7 +62,9 @@ def write_worker_profile(
     validate_worker_environment(environment)
     root = (Path(agents_root) if agents_root else AGENTS_ROOT) / agent_id
     if root.exists():
-        raise FileExistsError(f"Profile already exists: {root}")
+        raise FileExistsError(
+            f"Profile already exists: {root}. Use action=start with prompt instead."
+        )
 
     root.mkdir(parents=True)
     agent_doc = {
@@ -117,6 +119,7 @@ class MainService:
         connectors: Optional[ConnectorRegistry] = None,
         credential_resolver: Optional[CredentialResolver] = None,
         chat_sessions: Any = None,
+        inbound_dialogue: Any = None,
         mcp_pool: Optional[McpRemotePool] = None,
         media_store: Optional[MediaStore] = None,
     ):
@@ -129,6 +132,7 @@ class MainService:
         self.connectors = connectors
         self.credential_resolver = credential_resolver
         self.chat_sessions = chat_sessions
+        self.inbound_dialogue = inbound_dialogue
         self.mcp_pool = mcp_pool
         self.media_store = media_store or MediaStore()
         self.worker_runtime = worker_runtime or build_worker_runtime(
@@ -164,6 +168,12 @@ class MainService:
             if action == "create":
                 return {**base, **self._create(agent_id, msg)}
             if action == "start":
+                prompt = msg.get("prompt")
+                if not (isinstance(prompt, str) and prompt.strip()):
+                    raise ValueError(
+                        "prompt is required for start "
+                        "(non-empty worker brief)"
+                    )
                 return {**base, **self._start(agent_id, msg)}
             if action == "stop":
                 return {**base, **self._stop_agent(agent_id)}
@@ -236,6 +246,7 @@ class MainService:
             params=params if isinstance(params, dict) else {},
             resolver=self.credential_resolver,
             chat_sessions=self.chat_sessions,
+            inbound_dialogue=self.inbound_dialogue,
             media_store=self.media_store,
             public_base=self._public_base(),
         )

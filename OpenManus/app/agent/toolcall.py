@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from typing import Any, List, Optional, Union
 
 from pydantic import Field
@@ -16,6 +17,14 @@ from app.tool.long_memory import build_index_text
 
 
 TOOL_CALL_REQUIRED = "Tool calls required but none provided"
+
+# Second send_message that is only a greeter after a real reply (UI spam).
+_FILLER_GREETING_RE = re.compile(
+    r"^(?:привет[!.,]?\s*)?"
+    r"(?:как(?:ая)?\s+я\s+могу\s+помочь|чем(?:\s+я)?\s+могу\s+помочь|чем\s+помочь)"
+    r"(?:\s+вам)?(?:\s+сегодня)?[!?.…]*$",
+    re.IGNORECASE,
+)
 
 
 class ToolCallAgent(ReActAgent):
@@ -35,15 +44,45 @@ class ToolCallAgent(ReActAgent):
 
     tool_calls: List[ToolCall] = Field(default_factory=list)
     _current_base64_image: Optional[str] = None
+    # Successful connector send_message count in this run (filler-guard).
+    _origin_send_count: int = 0
 
     max_steps: int = 30
     max_observe: Optional[Union[int, bool]] = None
 
+    @staticmethod
+    def _is_filler_greeting_text(text: str) -> bool:
+        t = (text or "").strip()
+        if not t or len(t) > 80:
+            return False
+        return bool(_FILLER_GREETING_RE.match(t))
+
+    def _connector_send_text(self, args: Any) -> Optional[str]:
+        if not isinstance(args, dict):
+            return None
+        if (args.get("operation") or "execute").strip() != "execute":
+            return None
+        if (args.get("action") or "").strip() != "send_message":
+            return None
+        params = args.get("params") if isinstance(args.get("params"), dict) else {}
+        text = params.get("text")
+        if text is None:
+            text = params.get("message")
+        return text if isinstance(text, str) else None
+
+    def _should_block_filler_connector(self, name: str, args: Any) -> bool:
+        if name != "connector_tool" or self._origin_send_count < 1:
+            return False
+        text = self._connector_send_text(args)
+        return bool(text and self._is_filler_greeting_text(text))
+
     async def think(self) -> bool:
         """Process current state and decide next actions using tools"""
+        # NEXT_STEP is ephemeral: shown to the LLM this turn only — not stored in memory
+        # (storing it every step caused greeting loops and token bloat).
+        llm_messages = list(self.messages)
         if self.next_step_prompt:
-            user_msg = Message.user_message(self.next_step_prompt)
-            self.messages += [user_msg]
+            llm_messages.append(Message.user_message(self.next_step_prompt))
 
         system_msgs: Optional[List[Message]] = None
         if self.system_prompt:
@@ -55,7 +94,7 @@ class ToolCallAgent(ReActAgent):
         try:
             # Get response with tool options
             response = await self.llm.ask_tool(
-                messages=self.messages,
+                messages=llm_messages,
                 system_msgs=system_msgs,
                 tools=self.available_tools.to_params(),
                 tool_choice=self.tool_choices,
@@ -81,6 +120,14 @@ class ToolCallAgent(ReActAgent):
         self.tool_calls = tool_calls = (
             response.tool_calls if response and response.tool_calls else []
         )
+        # Enforce one tool call per step (models often return connector+child_manage).
+        if len(tool_calls) > 1:
+            logger.warning(
+                "Multiple tool calls (%s); keeping only the first: %s",
+                len(tool_calls),
+                tool_calls[0].function.name if tool_calls[0].function else "?",
+            )
+            self.tool_calls = tool_calls = tool_calls[:1]
         content = response.content if response and response.content else ""
 
         # Log response info
@@ -177,18 +224,89 @@ class ToolCallAgent(ReActAgent):
         self.memory.add_messages(image_messages)
         return "\n\n".join(results)
 
+    @staticmethod
+    def _observation_looks_like_failure(observation: str) -> bool:
+        """MCP often returns Traceback/NameError as plain text, not ToolResult.error."""
+        obs = observation or ""
+        if not obs.strip():
+            return False
+        if obs.lstrip().startswith("Error:"):
+            return True
+        markers = (
+            "Traceback (most recent call last):",
+            "\nNameError:",
+            "NameError: ",
+            "\nRuntimeError:",
+            "RuntimeError: ",
+            "\nTypeError:",
+            "\nValueError:",
+            "\nException:",
+            "JavaScript evaluation failed",
+        )
+        return any(m in obs for m in markers)
+
+    def _track_tool_outcome(
+        self,
+        result: Any,
+        observation: str,
+        *,
+        tool_name: Optional[str] = None,
+        tool_arguments: Optional[str] = None,
+    ) -> None:
+        """Update BaseAgent tool-fail / success-fingerprint tracking."""
+        if hasattr(result, "error") and result.error:
+            self.note_tool_fail(str(result.error))
+            return
+        obs = (observation or "").strip()
+        if self._observation_looks_like_failure(obs):
+            self.note_tool_fail(obs)
+            return
+        if tool_name and not self._is_special_tool(tool_name):
+            self.note_tool_success(name=tool_name, arguments=tool_arguments or "{}")
+        else:
+            self.note_tool_success()
+
     async def execute_tool(self, command: ToolCall) -> str:
         """Execute a single tool call with robust error handling"""
         if not command or not command.function or not command.function.name:
-            return "Error: Invalid command format"
+            observation = "Error: Invalid command format"
+            self._track_tool_outcome(None, observation)
+            return observation
 
         name = command.function.name
+        raw_args = command.function.arguments or "{}"
         if name not in self.available_tools.tool_map:
-            return f"Error: Unknown tool '{name}'"
+            observation = f"Error: Unknown tool '{name}'"
+            self._track_tool_outcome(None, observation)
+            return observation
+
+        # Block identical successful spam (e.g. same send_message forever).
+        if not self._is_special_tool(name) and self.would_repeat_successful_tool(
+            name, raw_args
+        ):
+            logger.warning(
+                "Identical successful tool call repeated (%s) — finishing agent",
+                name,
+            )
+            self.state = AgentState.FINISHED
+            return (
+                "Stopped: identical successful tool call would repeat. "
+                "Do not resend the same message; use terminate if the task is done."
+            )
 
         try:
             # Parse arguments
-            args = json.loads(command.function.arguments or "{}")
+            args = json.loads(raw_args)
+
+            if self._should_block_filler_connector(name, args):
+                logger.warning(
+                    "Filler greeting send_message after a real reply — finishing agent"
+                )
+                self.state = AgentState.FINISHED
+                return (
+                    "Stopped: filler greeting after a real origin reply. "
+                    "Call terminate(success); do not send «как помочь»."
+                )
 
             # Execute the tool
             logger.info(f"🔧 Activating tool: '{name}'...")
@@ -211,18 +329,34 @@ class ToolCallAgent(ReActAgent):
                 if result
                 else f"Cmd `{name}` completed with no output"
             )
-
+            self._track_tool_outcome(
+                result,
+                observation,
+                tool_name=name,
+                tool_arguments=raw_args,
+            )
+            if (
+                name == "connector_tool"
+                and self._connector_send_text(args) is not None
+                and not (hasattr(result, "error") and result.error)
+                and not self._observation_looks_like_failure(observation)
+            ):
+                self._origin_send_count += 1
             return observation
         except json.JSONDecodeError:
             error_msg = f"Error parsing arguments for {name}: Invalid JSON format"
             logger.error(
                 f"📝 Oops! The arguments for '{name}' don't make sense - invalid JSON, arguments:{command.function.arguments}"
             )
-            return f"Error: {error_msg}"
+            observation = f"Error: {error_msg}"
+            self._track_tool_outcome(None, observation)
+            return observation
         except Exception as e:
             error_msg = f"⚠️ Tool '{name}' encountered a problem: {str(e)}"
             logger.exception(error_msg)
-            return f"Error: {error_msg}"
+            observation = f"Error: {error_msg}"
+            self._track_tool_outcome(None, observation)
+            return observation
 
     async def _handle_special_tool(self, name: str, result: Any, **kwargs):
         """Handle special tool execution and state changes"""

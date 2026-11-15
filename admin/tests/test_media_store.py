@@ -15,9 +15,22 @@ from admin.media_store import (  # noqa: E402
     MAX_MEDIA_BYTES,
     MediaStore,
     effective_public_base,
+    filename_from_static_url,
 )
 from admin.main_service import MainService  # noqa: E402
 from admin.settings import MainSettings  # noqa: E402
+
+
+def test_filename_from_static_url():
+    assert (
+        filename_from_static_url(
+            "https://pub.example/static/b0e4110e8e09427885219cf5c96f03b5.jpg"
+        )
+        == "b0e4110e8e09427885219cf5c96f03b5.jpg"
+    )
+    assert filename_from_static_url("a.png") == "a.png"
+    assert filename_from_static_url("../x") is None
+    assert filename_from_static_url("") is None
 
 
 def test_effective_public_base_prefers_public(caplog):
@@ -138,3 +151,23 @@ def test_http_upload_and_static(tmp_path: Path):
         meta = client.get(f"/v1/media/{body['media_id']}", headers=headers)
         assert meta.status_code == 200
         assert meta.json()["url"] == body["url"]
+
+        sid = client.get("/v1/chat/session", headers=headers).json()["session"][
+            "session_id"
+        ]
+        sent = client.post(
+            f"/v1/chat/sessions/{sid}/messages",
+            headers=headers,
+            json={"text": "read this", "media_urls": [body["url"]]},
+        )
+        assert sent.status_code == 200, sent.text
+        task_id = sent.json()["task"]["task_id"]
+        claimed = client.post("/v1/orchestrator/tasks/claim", headers=headers)
+        task = claimed.json()["task"]
+        assert task["task_id"] == task_id
+        tmeta = task["metadata"]
+        assert tmeta["media_urls"] == [body["url"]]
+        assert tmeta["media_id"] == body["media_id"]
+        assert tmeta["media_workspace_path"] == str(
+            (tmp_path / "static" / filename).resolve()
+        )

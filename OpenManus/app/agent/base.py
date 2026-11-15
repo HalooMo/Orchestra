@@ -41,6 +41,16 @@ class BaseAgent(BaseModel, ABC):
     current_step: int = Field(default=0, description="Current step in execution")
 
     duplicate_threshold: int = 2
+    # Consecutive identical tool-fail error strings (see note_tool_fail).
+    tool_fail_threshold: int = 2
+    last_tool_fail_obs: Optional[str] = Field(default=None, exclude=True)
+    tool_fail_streak: int = Field(default=0, exclude=True)
+    # Identical successful tool calls (name+args) — stop greeting/spam loops.
+    tool_success_repeat_threshold: int = 1  # block when about to repeat once
+    last_tool_success_key: Optional[str] = Field(default=None, exclude=True)
+    tool_success_streak: int = Field(default=0, exclude=True)
+    # Original next_step_prompt (stuck handler may prepend; restore on reset_for_task).
+    baseline_next_step_prompt: Optional[str] = Field(default=None, exclude=True)
 
     class Config:
         arbitrary_types_allowed = True
@@ -114,15 +124,77 @@ class BaseAgent(BaseModel, ABC):
         self.memory.add_message(message_map[role](content, **kwargs))
 
     def reset_for_task(self, clear_memory: bool = False) -> None:
-        """Prepare the agent to run a new task (e.g. next plan step).
+        """Prepare the agent to run a new task (e.g. next daemon claim).
 
-        Resets the step counter and forces IDLE so the agent can be reused
-        across PlanningFlow steps. Optionally clears conversation memory.
+        Resets the step counter and forces IDLE so the agent can be reused.
+        Daemon inbox tasks should pass clear_memory=True so claims do not bleed.
         """
         self.current_step = 0
         self.state = AgentState.IDLE
+        self.reset_tool_fail_streak()
+        self.reset_tool_success_streak()
+        if hasattr(self, "_origin_send_count"):
+            self._origin_send_count = 0
+        if self.baseline_next_step_prompt is not None:
+            self.next_step_prompt = self.baseline_next_step_prompt
         if clear_memory:
             self.memory.clear()
+
+    def reset_tool_fail_streak(self) -> None:
+        """Clear consecutive identical tool-fail tracking."""
+        self.last_tool_fail_obs = None
+        self.tool_fail_streak = 0
+
+    def reset_tool_success_streak(self) -> None:
+        """Clear identical successful tool-call tracking."""
+        self.last_tool_success_key = None
+        self.tool_success_streak = 0
+
+    @staticmethod
+    def tool_call_fingerprint(name: str, arguments: str) -> str:
+        """Stable key for tool name + JSON args (order-insensitive when possible)."""
+        import json
+
+        raw = (arguments or "").strip() or "{}"
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                raw = json.dumps(parsed, sort_keys=True, ensure_ascii=False)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
+        return f"{(name or '').strip()}:{raw}"
+
+    def would_repeat_successful_tool(self, name: str, arguments: str) -> bool:
+        """True if this call matches the last successful tool fingerprint."""
+        key = self.tool_call_fingerprint(name, arguments)
+        if not self.last_tool_success_key or key != self.last_tool_success_key:
+            return False
+        return self.tool_success_streak >= self.tool_success_repeat_threshold
+
+    def note_tool_fail(self, error_text: str) -> None:
+        """Record a tool failure keyed by exact error string; reset if text changes."""
+        key = (error_text or "").strip()
+        if not key:
+            self.reset_tool_fail_streak()
+            return
+        if key == self.last_tool_fail_obs:
+            self.tool_fail_streak += 1
+        else:
+            self.last_tool_fail_obs = key
+            self.tool_fail_streak = 1
+        # A failure breaks identical-success spam tracking.
+        self.reset_tool_success_streak()
+
+    def note_tool_success(self, *, name: Optional[str] = None, arguments: Optional[str] = None) -> None:
+        """Successful tool outcome breaks the fail streak; optionally track fingerprint."""
+        self.reset_tool_fail_streak()
+        if name:
+            key = self.tool_call_fingerprint(name, arguments or "{}")
+            if key == self.last_tool_success_key:
+                self.tool_success_streak += 1
+            else:
+                self.last_tool_success_key = key
+                self.tool_success_streak = 1
 
     async def run(self, request: Optional[str] = None) -> str:
         """Execute the agent's main loop asynchronously.
@@ -172,14 +244,28 @@ class BaseAgent(BaseModel, ABC):
         """
 
     def handle_stuck_state(self):
-        """Handle stuck state by adding a prompt to change strategy"""
-        stuck_prompt = "\
-        Observed duplicate responses. Consider new strategies and avoid repeating ineffective paths already attempted."
-        self.next_step_prompt = f"{stuck_prompt}\n{self.next_step_prompt}"
+        """Handle stuck state by adding a prompt to change strategy."""
+        if self.tool_fail_streak >= self.tool_fail_threshold:
+            stuck_prompt = (
+                "Observed the same tool error repeating. Change the tool arguments "
+                "or send_message on origin then terminate — do not repeat the same "
+                "failing call."
+            )
+            # Allow another pair of identical fails before re-injecting.
+            self.reset_tool_fail_streak()
+        else:
+            stuck_prompt = (
+                "Observed duplicate responses. Consider new strategies and avoid "
+                "repeating ineffective paths already attempted."
+            )
+        self.next_step_prompt = f"{stuck_prompt}\n{self.next_step_prompt or ''}"
         logger.warning(f"Agent detected stuck state. Added prompt: {stuck_prompt}")
 
     def is_stuck(self) -> bool:
-        """Check if the agent is stuck in a loop by detecting duplicate content"""
+        """Stuck if identical tool errors repeat, or duplicate assistant content."""
+        if self.tool_fail_streak >= self.tool_fail_threshold:
+            return True
+
         if len(self.memory.messages) < 2:
             return False
 

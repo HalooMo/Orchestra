@@ -44,6 +44,31 @@ def test_append_assistant_clears_thinking():
     assert out.status == "idle"
 
 
+def test_append_assistant_without_id_uses_unique_thinking():
+    chats = ChatSessionRegistry()
+    a = chats.create()
+    b = chats.create()
+    chats.add_user_message(b.session_id, "hi", task_id="t1")
+    assert chats.get(b.session_id).status == "thinking"
+    out = chats.append_assistant("ok")  # omit session_id
+    assert out.session_id == b.session_id
+    assert chats.get(a.session_id).messages == []
+    assert chats.get(b.session_id).messages[-1].content == "ok"
+
+
+def test_append_assistant_without_id_uses_last_user_after_idle():
+    chats = ChatSessionRegistry()
+    a = chats.create()
+    b = chats.create()
+    chats.add_user_message(b.session_id, "hi", task_id="t1")
+    chats.append_assistant("ack", session_id=b.session_id)
+    assert chats.get(b.session_id).status == "idle"
+    # Model B worker reply after orchestrator terminate
+    out = chats.append_assistant("title is Example Domain")
+    assert out.session_id == b.session_id
+    assert chats.get(a.session_id).messages == []
+
+
 def test_ui_connector_send_message(registry: ConnectorRegistry):
     chats = ChatSessionRegistry()
     registry.create(

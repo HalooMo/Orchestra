@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
@@ -18,6 +19,11 @@ _PUBLIC_TUNNEL_MARKERS = (
     "loca.lt",
 )
 
+_SESSION_ID_IN_TEXT = re.compile(
+    r"session_id\s*[:=]\s*[\"']?([0-9a-fA-F-]{36})",
+    re.IGNORECASE,
+)
+
 
 def inbound_connector_id(source: Optional[str]) -> Optional[str]:
     """Extract connector_id from source like 'inbound:tg_main'."""
@@ -28,6 +34,64 @@ def inbound_connector_id(source: Optional[str]) -> Optional[str]:
         return None
     cid = source[len(prefix) :].strip()
     return cid or None
+
+
+def ui_session_id_from_source(source: Optional[str]) -> Optional[str]:
+    """Extract session_id from source like 'ui:{uuid}'."""
+    if not source or not isinstance(source, str):
+        return None
+    if not source.startswith("ui:"):
+        return None
+    sid = source[3:].strip()
+    return sid or None
+
+
+def ui_session_id_from_text(text: Optional[str]) -> Optional[str]:
+    """Best-effort session_id from a worker brief / channel block."""
+    if not text or not isinstance(text, str):
+        return None
+    m = _SESSION_ID_IN_TEXT.search(text)
+    return m.group(1) if m else None
+
+
+def format_dialogue_history(
+    turns: Any,
+    *,
+    max_turns: int = 20,
+    max_chars: int = 500,
+) -> Optional[str]:
+    """Render prior chat turns for the daemon prompt (UTC timestamps)."""
+    if not isinstance(turns, list) or not turns:
+        return None
+    lim = max(1, min(int(max_turns), 50))
+    sliced = turns[-lim:]
+    lines = [
+        "[Dialogue history — PRIOR REQUIRED CONTEXT]",
+        "Timestamps are UTC (ISO). Channel/MCP blocks below are routing only — not the topic.",
+        "Short follow-ups («это», «поищи», «спасибо», «помнишь», pronouns) MUST be resolved "
+        "from this history. Do NOT re-ask names, @handles, URLs, or sites the user already stated.",
+        "Answer ONLY the final [CURRENT USER MESSAGE]; use history to fill gaps.",
+        "Do not re-introduce yourself if already greeted in history.",
+    ]
+    kept = 0
+    for raw in sliced:
+        if not isinstance(raw, dict):
+            continue
+        role = str(raw.get("role") or "user").strip().lower() or "user"
+        if role not in {"user", "assistant", "system", "error"}:
+            role = "user"
+        ts = str(raw.get("created_at") or "").strip() or "(no time)"
+        content = str(raw.get("content") or "").strip()
+        if not content:
+            continue
+        if len(content) > max_chars:
+            content = content[: max_chars - 1] + "…"
+        lines.append(f"- [{ts}] {role}: {content}")
+        kept += 1
+    if kept == 0:
+        return None
+    lines.append("[End dialogue history]")
+    return "\n".join(lines)
 
 
 def resolve_local_main_url(
@@ -81,7 +145,7 @@ def build_daemon_user_prompt(
     block the agent invents connector_id / greps disk for chat_id.
 
     mcp_block: optional text from McpRuntime.prompt_block() (includes FAILED).
-    Inserted after media/metadata, immediately before [User message].
+    Inserted after media/metadata, immediately before [CURRENT USER MESSAGE].
     """
     text = (task.get("text") or "").strip()
     source = task.get("source")
@@ -126,6 +190,9 @@ def build_daemon_user_prompt(
         "params={\"text\":\"...\"}. Never install GUI bots."
     )
     if source_s.startswith("ui:"):
+        ui_sid = source_s[3:].strip()
+        if ui_sid:
+            lines.append(f"session_id: {ui_sid}")
         lines.append(
             "channel: origin is PC UI (ui_desktop) — REQUIRED: all progress + final replies "
             "via ui_desktop only (send_message for text; send_document|send_photo|"
@@ -133,12 +200,32 @@ def build_daemon_user_prompt(
             "(status=success). Do not call Telegram or other connectors unless the user asked. "
             "Main will not append your result into the chat on complete; "
             "without terminate the UI stays «thinking»."
+            + (
+                f' Every ui_desktop send_* MUST set params.session_id="{ui_sid}" '
+                "(otherwise the reply lands in the wrong chat)."
+                if ui_sid
+                else ""
+            )
         )
     elif connector_id:
         lines.append(
             f"channel: origin is inbound connector '{connector_id}' — stick to it for "
             "every user-visible send_message (progress + final). "
             "Do not fan-out to ui_desktop or other connectors unless the user asked."
+        )
+
+    media_id = meta.get("media_id")
+    if media_id is not None and str(media_id).strip():
+        lines.append(f"media_id: {str(media_id).strip()}")
+
+    ws_path = meta.get("media_workspace_path")
+    ws_path_s = ws_path.strip() if isinstance(ws_path, str) else ""
+    if ws_path_s:
+        lines.append(f"media_workspace_path: {ws_path_s}")
+        lines.append(
+            "ocr_path_hint: for READ/EXTRACT TEXT use ONLY "
+            f'mcp_rapidocr_ocr_by_path with path="{ws_path_s}" '
+            "(absolute local file). Never pass media_urls / http(s) into path."
         )
 
     media_urls = meta.get("media_urls")
@@ -166,13 +253,23 @@ def build_daemon_user_prompt(
                     f'with params.url="{first_url}" on the origin connector '
                     "(add chat_id when Telegram)"
                 )
+            ocr_line = (
+                f'To READ/EXTRACT TEXT → mcp_rapidocr_ocr_by_path path="{ws_path_s}"; '
+                "never http(s) URL as path; never ocr_by_content/base64. "
+                if ws_path_s
+                else (
+                    "To READ/EXTRACT TEXT: media_workspace_path is missing — do NOT "
+                    "call OCR with media_urls; tell the user on origin and terminate. "
+                )
+            )
             lines.append(
                 "media_hint: these URLs are already public MediaStore links. "
                 "Echo/forward/send-back → connector_tool send_photo|send_document|"
                 "send_audio|send_video with params.url (or media_id/path) — "
                 "do not re-upload or send base64. Prefer send_* over browser_exec, "
-                "mcp_fetch_*, OCR, or downloading only to inspect. "
-                f"Example: {example}."
+                "mcp_fetch_*, or downloading only to re-send. "
+                + ocr_line
+                + f"Example: {example}."
             )
             if source_s.startswith("inbound:") or meta.get("telegram_file_id"):
                 lines.append(
@@ -182,11 +279,9 @@ def build_daemon_user_prompt(
                     "into the orchestrator context. Send back with connector_tool: "
                     "image→send_photo, audio→send_audio, video→send_video, "
                     "docs/other→send_document — chat_id + url|media_id|path "
-                    "(not send_message)."
+                    "(not send_message). Image text → mcp_rapidocr_ocr_by_path with "
+                    "media_workspace_path only (never URL as path)."
                 )
-    ws_path = meta.get("media_workspace_path")
-    if isinstance(ws_path, str) and ws_path.strip():
-        lines.append(f"media_workspace_path: {ws_path.strip()}")
 
     extra = {
         k: v
@@ -197,6 +292,7 @@ def build_daemon_user_prompt(
             "media_urls",
             "media_workspace_path",
             "media_id",
+            "dialogue",
         }
         and v is not None
     }
@@ -204,6 +300,11 @@ def build_daemon_user_prompt(
         lines.append(
             "metadata: " + json.dumps(extra, ensure_ascii=False, default=str)
         )
+
+    dialogue_block = format_dialogue_history(meta.get("dialogue"))
+    if dialogue_block:
+        lines.append("")
+        lines.append(dialogue_block)
 
     block = (mcp_block or "").strip()
     if block:
@@ -216,6 +317,6 @@ def build_daemon_user_prompt(
         )
 
     lines.append("")
-    lines.append("[User message]")
+    lines.append("[CURRENT USER MESSAGE — answer THIS]")
     lines.append(text)
     return "\n".join(lines)

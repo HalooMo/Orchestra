@@ -89,7 +89,7 @@ class MainSettings:
             daemon_max_steps = int(raw.get("daemon_max_steps") or 16)
         except (TypeError, ValueError):
             daemon_max_steps = 16
-        daemon_max_steps = max(4, min(daemon_max_steps, 20))
+        daemon_max_steps = max(4, min(daemon_max_steps, 25))
         return cls(
             worker_runtime=runtime,
             main_token=token,

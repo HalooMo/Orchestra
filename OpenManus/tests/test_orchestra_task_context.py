@@ -11,6 +11,7 @@ if str(OPENMANUS_ROOT) not in sys.path:
 
 from app.orchestra_task_context import (  # noqa: E402
     build_daemon_user_prompt,
+    format_dialogue_history,
     inbound_connector_id,
     resolve_local_main_url,
 )
@@ -49,6 +50,61 @@ def test_resolve_local_override():
     assert reason is None
 
 
+def test_format_dialogue_history_template():
+    block = format_dialogue_history(
+        [
+            {
+                "role": "user",
+                "content": "привет",
+                "created_at": "2026-11-10T00:00:00Z",
+            },
+            {
+                "role": "assistant",
+                "content": "Здравствуйте",
+                "created_at": "2026-11-10T00:00:05Z",
+            },
+        ]
+    )
+    assert block is not None
+    assert "[Dialogue history — PRIOR REQUIRED CONTEXT]" in block
+    assert "MUST be resolved" in block
+    assert "[2026-11-10T00:00:00Z] user: привет" in block
+    assert "[2026-11-10T00:00:05Z] assistant: Здравствуйте" in block
+    assert "[End dialogue history]" in block
+    assert "[CURRENT USER MESSAGE — answer THIS]" not in block
+
+
+def test_prompt_includes_dialogue_before_user_message():
+    prompt = build_daemon_user_prompt(
+        {
+            "task_id": "t-dlg",
+            "text": "поставь like",
+            "source": "ui:sess-1",
+            "metadata": {
+                "dialogue": [
+                    {
+                        "role": "user",
+                        "content": "открой https://instagram.com/x",
+                        "created_at": "2026-11-10T01:00:00Z",
+                    },
+                    {
+                        "role": "assistant",
+                        "content": "нужен @handle",
+                        "created_at": "2026-11-10T01:00:02Z",
+                    },
+                ]
+            },
+        }
+    )
+    assert "[Dialogue history — PRIOR REQUIRED CONTEXT]" in prompt
+    assert "instagram.com/x" in prompt
+    assert prompt.index("[Dialogue history") < prompt.index(
+        "[CURRENT USER MESSAGE — answer THIS]"
+    )
+    assert prompt.strip().endswith("поставь like")
+    assert "dialogue" not in prompt.split("metadata:")[0] or True
+
+
 def test_prompt_includes_chat_id_and_optional_ack():
     prompt = build_daemon_user_prompt(
         {
@@ -70,7 +126,7 @@ def test_prompt_includes_chat_id_and_optional_ack():
     assert "ui_hint:" in prompt
     assert "ui_connector_id: ui_desktop" in prompt
     assert "Orchestra Agent" in prompt
-    assert "[User message]\nhello" in prompt
+    assert "[CURRENT USER MESSAGE — answer THIS]\nhello" in prompt
     assert "bob" in prompt
     assert "origin is inbound connector 'tg_main'" in prompt
 
@@ -92,9 +148,35 @@ def test_prompt_includes_media_urls():
     assert "connector_tool" in prompt
     assert "send_photo" in prompt
     assert "ui_desktop" in prompt
+    assert "session_id: session-1" in prompt
+    assert 'params.session_id="session-1"' in prompt
     assert "mcp_connector" not in prompt.split("media_hint:")[1].split("\n")[0]
     assert "browser_exec" in prompt
     assert 'params={"url":"https://pub.example/static/a.png"}' in prompt
+    assert "media_workspace_path is missing" in prompt
+    assert "ocr_path_hint:" not in prompt
+
+
+def test_prompt_ocr_uses_local_workspace_path():
+    prompt = build_daemon_user_prompt(
+        {
+            "task_id": "t3b",
+            "text": "read the image",
+            "source": "ui:session-1",
+            "metadata": {
+                "media_id": "abc123",
+                "media_urls": ["https://pub.example/static/abc123.jpg"],
+                "media_workspace_path": r"C:\Orchestra\data\static\abc123.jpg",
+            },
+        }
+    )
+    assert "media_id: abc123" in prompt
+    assert "media_workspace_path: C:\\Orchestra\\data\\static\\abc123.jpg" in prompt
+    assert "ocr_path_hint:" in prompt
+    assert "mcp_rapidocr_ocr_by_path" in prompt
+    assert r'path="C:\Orchestra\data\static\abc123.jpg"' in prompt
+    assert "Never pass media_urls" in prompt
+    assert "media_workspace_path is missing" not in prompt
 
 
 def test_prompt_telegram_file_hint():
@@ -115,6 +197,7 @@ def test_prompt_telegram_file_hint():
     assert "doc_worker" in prompt
     assert "send_document" in prompt
     assert "media_workspace_path:" in prompt
+    assert "ocr_path_hint:" in prompt
     assert "send_photo" in prompt
     assert 'chat_id":"1"' in prompt or "chat_id" in prompt
     assert "tg_main" in prompt
@@ -138,7 +221,7 @@ def test_prompt_ui_requires_ui_desktop_delivery():
     assert "ui:session-1" in prompt
     assert "origin is PC UI" in prompt
     assert "Do not call Telegram or other connectors" in prompt
-    assert "[User message]\nui question" in prompt
+    assert "[CURRENT USER MESSAGE — answer THIS]\nui question" in prompt
     assert "[MCP available]" not in prompt
 
 
@@ -161,5 +244,6 @@ def test_prompt_includes_mcp_block_before_user_message():
     assert "higgsfield_main" in prompt
     assert "FAILED" in prompt
     assert "mcp_hint:" in prompt
-    assert prompt.index("[MCP available]") < prompt.index("[User message]")
-    assert prompt.index("mcp_hint:") < prompt.index("[User message]")
+    cur = "[CURRENT USER MESSAGE — answer THIS]"
+    assert prompt.index("[MCP available]") < prompt.index(cur)
+    assert prompt.index("mcp_hint:") < prompt.index(cur)

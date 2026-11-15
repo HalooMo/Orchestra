@@ -13,7 +13,12 @@ from app.tool.main_transport import MainTransport, QueueTransport
 
 _CHILD_MANAGE_DESCRIPTION = (
     "Manage worker agents via Main (create/start/stop/delete/list_workers). "
-    "create needs environment: description, rules, tools; optional mcpServers and prompt. "
+    "create needs environment: description, rules, tools; optional mcpServers. "
+    "start REQUIRES non-empty prompt (worker brief); returns pid only (async — "
+    "worker reports to the user via connector_tool). "
+    "Example start: action=start, agent_id=browser_worker, "
+    "prompt='…task… Origin: ui_desktop (or connector_id+chat_id)'. "
+    "If profile already exists, use start — do not create. "
     "For Higgsfield remote MCP set mcpServers.higgsfield "
     "{type:remote, url:https://mcp.higgsfield.ai/mcp, auth:oauth, "
     "connector_id:higgsfield_main} or include_higgsfield_mcp:true. "
@@ -50,7 +55,11 @@ class ChildManage(BaseTool):
             },
             "prompt": {
                 "type": "string",
-                "description": "Optional first prompt when starting the worker",
+                "description": (
+                    "Required for start: full worker brief including origin "
+                    "delivery (ui_desktop or connector_id+chat_id). "
+                    "Optional for create (passed through on first start)."
+                ),
             },
         },
         "required": ["action"],
@@ -107,6 +116,24 @@ class ChildManage(BaseTool):
             err = self._validate_environment(environment)
             if err:
                 return self.fail_response(err)
+
+        if action == "start":
+            if not prompt or not str(prompt).strip():
+                return self.fail_response(
+                    "start requires a non-empty prompt (worker brief with origin "
+                    "connector/chat_id or ui_desktop)."
+                )
+            brief = str(prompt).strip()
+            if agent_id == "browser_worker":
+                low = brief.lower()
+                has_url = "http://" in low or "https://" in low
+                if not has_url:
+                    return self.fail_response(
+                        "browser_worker start requires a concrete URL (http/https) "
+                        "in prompt plus origin (ui_desktop+session_id or "
+                        "connector_id+chat_id). For greetings/chitchat do not start "
+                        "a browser — reply via connector_tool then terminate."
+                    )
 
         request_id = str(uuid.uuid4())
         message = {

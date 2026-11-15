@@ -4,6 +4,7 @@
     "fetch": { "ref": "fetch" },
     "higgsfield": { "ref": "higgsfield" },
     "tavily": { "ref": "tavily" },
-    "vk": { "ref": "vk" }
+    "vk": { "ref": "vk" },
+    "rapidocr": { "ref": "rapidocr" }
   }
 }

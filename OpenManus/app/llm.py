@@ -1,3 +1,4 @@
+import base64
 import math
 from typing import Dict, List, Optional, Union
 
@@ -40,7 +41,34 @@ MULTIMODAL_MODELS = [
     "claude-3-opus-20240229",
     "claude-3-sonnet-20240229",
     "claude-3-haiku-20240307",
+    "openai/gpt-4o-mini",
+    "anthropic/claude-opus-5.5",
+    "deepseek/deepseek-v3.2-exp"
 ]
+
+
+def sniff_base64_image_mime(b64: str) -> str:
+    """Detect image MIME from base64 payload (browser screenshots are usually PNG)."""
+    raw = (b64 or "").strip()
+    if raw.startswith("data:"):
+        header, _, payload = raw.partition(",")
+        declared = header[5:].split(";", 1)[0].strip().lower()
+        if declared.startswith("image/"):
+            return declared
+        raw = payload
+    try:
+        head = base64.b64decode(raw[:64] + "==", validate=False)
+    except Exception:
+        return "image/png"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"GIF87a") or head.startswith(b"GIF89a"):
+        return "image/gif"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/png"
 
 
 class TokenCounter:
@@ -322,13 +350,18 @@ class LLM:
                             for item in message["content"]
                         ]
 
-                    # Add the image to content
+                    # Add the image to content (MIME from payload — PNG screenshots
+                    # were previously mislabeled as jpeg and rejected by providers)
+                    b64 = message["base64_image"]
+                    if isinstance(b64, str) and b64.startswith("data:"):
+                        image_url = b64
+                    else:
+                        mime = sniff_base64_image_mime(str(b64))
+                        image_url = f"data:{mime};base64,{b64}"
                     message["content"].append(
                         {
                             "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/jpeg;base64,{message['base64_image']}"
-                            },
+                            "image_url": {"url": image_url},
                         }
                     )
 

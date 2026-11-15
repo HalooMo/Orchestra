@@ -11,7 +11,11 @@ from app.agent.profile import (
 from app.agent.toolcall import ToolCallAgent
 from app.config import config
 from app.logger import logger
-from app.prompt.manus import NEXT_STEP_PROMPT, SYSTEM_PROMPT
+from app.prompt.manus import (
+    NEXT_STEP_PROMPT,
+    SYSTEM_PROMPT,
+    WORKER_NEXT_STEP_PROMPT,
+)
 from app.schema import Message
 from app.tool import Terminate, ToolCollection
 from app.tool.ask_human import AskHuman
@@ -27,6 +31,7 @@ from app.tool.python_execute import PythonExecute
 from app.tool.str_replace_editor import StrReplaceEditor
 from app.tool.time_space import TimeSpace
 from app.tool.web_search import WebSearch
+from app.tool.whisper_transcribe import WhisperTranscribe
 
 
 _BROWSER_USE_SERVER_ID = "browser_use"
@@ -46,6 +51,7 @@ def _default_manus_tools() -> ToolCollection:
         LongMemory(agent_id="manus"),
         TimeSpace(),
         ConnectorTool(),
+        WhisperTranscribe(),
         Terminate(),
     )
     tools.add_tool(MainTool(agent_id="manus").bind(tools))
@@ -108,6 +114,7 @@ def _tools_from_profile(profile: AgentProfile) -> ToolCollection:
         "connector_tool": ConnectorTool,
         "mcp_connector": McpConnector,
         "media_tool": MediaTool,
+        "whisper_transcribe": WhisperTranscribe,
     }
 
     collected = []
@@ -246,6 +253,8 @@ class Manus(ToolCallAgent):
             kwargs.setdefault("description", profile.description)
             kwargs["agent_id"] = profile.agent_id
             kwargs["system_prompt"] = profile.rules
+            # Workers must not use orchestrator NEXT_STEP (forces connector greetings).
+            kwargs.setdefault("next_step_prompt", WORKER_NEXT_STEP_PROMPT)
             kwargs["available_tools"] = _tools_from_profile(profile)
             # Catalog refs + legacy → normalized dicts (stdio/sse/remote).
             resolved_mcp = resolve_profile_mcp_legacy(profile.agent_id)
@@ -272,6 +281,7 @@ class Manus(ToolCallAgent):
             # Legacy OpenManus config.toml [mcp] servers only (no auto browser_use).
             if config.mcp_config.servers:
                 await instance.initialize_mcp_servers()
+        instance.baseline_next_step_prompt = instance.next_step_prompt
         _load_persisted_main_tools(instance)
         instance._initialized = True
         return instance
@@ -369,19 +379,38 @@ class Manus(ToolCallAgent):
         if isinstance(main, MainTool):
             main.bind(self.available_tools)
 
-    async def cleanup(self):
-        """Clean up Manus agent resources."""
-        # Disconnect from all MCP servers only if we were initialized
-        if self._initialized:
-            if self.mcp_runtime is not None:
-                try:
-                    await self.mcp_runtime.detach()
-                except Exception as exc:  # noqa: BLE001
-                    logger.error("mcp_runtime.detach failed: %s", exc)
-                self.mcp_runtime = None
-            else:
+    async def cleanup(self, *, detach_mcp: Optional[bool] = None) -> None:
+        """Clean up Manus resources.
+
+        detach_mcp:
+          None → detach unless ORCHESTRA_DAEMON=1 (keep MCP between claim tasks).
+          True → always detach (process shutdown).
+          False → never detach.
+        """
+        import os
+
+        if detach_mcp is None:
+            detach_mcp = (os.getenv("ORCHESTRA_DAEMON") or "").strip() != "1"
+
+        if not detach_mcp:
+            logger.debug("Skipping MCP detach (daemon keeps MCP across tasks)")
+            return
+
+        if not self._initialized and self.mcp_runtime is None:
+            return
+
+        if self.mcp_runtime is not None:
+            try:
+                await self.mcp_runtime.detach()
+            except BaseException as exc:  # noqa: BLE001 — CancelledError too
+                logger.error("mcp_runtime.detach failed: %s", exc)
+            self.mcp_runtime = None
+        else:
+            try:
                 await self.disconnect_mcp_server()
-            self._initialized = False
+            except BaseException as exc:  # noqa: BLE001
+                logger.error("disconnect_mcp_server failed: %s", exc)
+        self._initialized = False
 
     async def think(self) -> bool:
         """Process current state and decide next actions with appropriate context."""

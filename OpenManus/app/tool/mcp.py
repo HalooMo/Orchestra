@@ -1,3 +1,5 @@
+import asyncio
+import os
 from contextlib import AsyncExitStack
 from typing import Dict, List, Optional
 
@@ -9,6 +11,19 @@ from mcp.types import ImageContent, ListToolsResult, TextContent
 from app.logger import logger
 from app.tool.base import BaseTool, ToolResult
 from app.tool.tool_collection import ToolCollection
+
+
+def _stdio_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Merge host env with MCP extras. Drop stale BU_CDP_WS (causes HTTP 404)."""
+    merged = {str(k): str(v) for k, v in os.environ.items() if v is not None}
+    if extra:
+        merged.update({str(k): str(v) for k, v in extra.items()})
+    # Empty string keeps key set so browser-harness setdefault won't reload .env WS.
+    merged["BU_CDP_WS"] = ""
+    if not (merged.get("BU_CDP_URL") or "").strip():
+        merged["BU_CDP_URL"] = "http://127.0.0.1:9222"
+    return merged
+
 
 
 class MCPClientTool(BaseTool):
@@ -105,7 +120,9 @@ class MCPClients(ToolCollection):
         exit_stack = AsyncExitStack()
         self.exit_stacks[server_id] = exit_stack
 
-        server_params = StdioServerParameters(command=command, args=args, env=env)
+        server_params = StdioServerParameters(
+            command=command, args=args, env=_stdio_env(env)
+        )
         stdio_transport = await exit_stack.enter_async_context(
             stdio_client(server_params)
         )
@@ -181,44 +198,52 @@ class MCPClients(ToolCollection):
             tools_result.tools += response.tools
         return tools_result
 
+    def _drop_server_refs(self, server_id: str) -> None:
+        """Remove session/tool refs for one server (always safe after aclose attempts)."""
+        self.sessions.pop(server_id, None)
+        self.exit_stacks.pop(server_id, None)
+        self.server_instructions.pop(server_id, None)
+        self.tool_map = {
+            k: v for k, v in self.tool_map.items() if v.server_id != server_id
+        }
+        self.tools = tuple(self.tool_map.values())
+
     async def disconnect(self, server_id: str = "") -> None:
-        """Disconnect from a specific MCP server or all servers if no server_id provided."""
+        """Disconnect from a specific MCP server or all servers if no server_id provided.
+
+        Never raises CancelledError / cancel-scope errors — daemon must survive
+        per-task cleanup. Refs are always cleared even if aclose fails.
+        """
         if server_id:
-            if server_id in self.sessions:
+            if server_id not in self.sessions and server_id not in self.exit_stacks:
+                return
+            exit_stack = self.exit_stacks.get(server_id)
+            if exit_stack:
                 try:
-                    exit_stack = self.exit_stacks.get(server_id)
+                    await exit_stack.aclose()
+                except BaseException as e:  # noqa: BLE001 — include CancelledError
+                    msg = str(e).lower()
+                    if (
+                        isinstance(e, (asyncio.CancelledError, GeneratorExit))
+                        or "cancel scope" in msg
+                        or "cancelled" in msg
+                    ):
+                        logger.warning(
+                            "Cancel/scope error during disconnect from {}, "
+                            "continuing with cleanup: {}",
+                            server_id,
+                            e,
+                        )
+                    else:
+                        logger.error(
+                            "Error disconnecting from server {}: {}", server_id, e
+                        )
+            self._drop_server_refs(server_id)
+            logger.info(f"Disconnected from MCP server {server_id}")
+            return
 
-                    # Close the exit stack which will handle session cleanup
-                    if exit_stack:
-                        try:
-                            await exit_stack.aclose()
-                        except RuntimeError as e:
-                            if "cancel scope" in str(e).lower():
-                                logger.warning(
-                                    f"Cancel scope error during disconnect from {server_id}, continuing with cleanup: {e}"
-                                )
-                            else:
-                                raise
-
-                    # Clean up references
-                    self.sessions.pop(server_id, None)
-                    self.exit_stacks.pop(server_id, None)
-                    self.server_instructions.pop(server_id, None)
-
-                    # Remove tools associated with this server
-                    self.tool_map = {
-                        k: v
-                        for k, v in self.tool_map.items()
-                        if v.server_id != server_id
-                    }
-                    self.tools = tuple(self.tool_map.values())
-                    logger.info(f"Disconnected from MCP server {server_id}")
-                except Exception as e:
-                    logger.error(f"Error disconnecting from server {server_id}: {e}")
-        else:
-            # Disconnect from all servers in a deterministic order
-            for sid in sorted(list(self.sessions.keys())):
-                await self.disconnect(sid)
-            self.tool_map = {}
-            self.tools = tuple()
-            logger.info("Disconnected from all MCP servers")
+        for sid in sorted(list(self.sessions.keys()) or list(self.exit_stacks.keys())):
+            await self.disconnect(sid)
+        self.tool_map = {}
+        self.tools = tuple()
+        logger.info("Disconnected from all MCP servers")

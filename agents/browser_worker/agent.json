@@ -1,0 +1,4 @@
+{
+  "agent_id": "browser_worker",
+  "description": "Browser worker: navigate pages, screenshots, and in-page actions via browser_use MCP. Reports results to the user channel via connector_tool."
+}

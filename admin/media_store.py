@@ -69,6 +69,20 @@ def effective_public_base(public_base: str, main_url: str) -> str:
     return fallback
 
 
+def filename_from_static_url(url: str) -> Optional[str]:
+    """Extract MediaStore filename from …/static/<filename> URL (or bare name)."""
+    raw = (url or "").strip()
+    if not raw or ".." in raw:
+        return None
+    # Path may be absolute URL or just the filename.
+    name = raw.rstrip("/").rsplit("/", 1)[-1]
+    if not name or "/" in name or "\\" in name:
+        return None
+    if not _SAFE_NAME.match(name):
+        return None
+    return name
+
+
 def mime_allowed(mime: str) -> bool:
     m = (mime or "").strip().lower() or "application/octet-stream"
     for p in _ALLOWED_MIME_PREFIXES:

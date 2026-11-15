@@ -34,7 +34,7 @@ def _from_mapping(raw: Optional[Dict[str, Any]]) -> OrchestraSettings:
         steps = int(data.get("daemon_max_steps") or 16)
     except (TypeError, ValueError):
         steps = 16
-    steps = max(4, min(steps, 20))
+    steps = max(4, min(steps, 25))
     vault = str(data.get("vault") or "").strip().lower()
     if not vault:
         vault = "credential_manager" if sys.platform == "win32" else "file"

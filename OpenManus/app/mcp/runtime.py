@@ -39,6 +39,9 @@ class McpRuntime:
         self.local = local
         self.remote = remote
         self._attached: Dict[str, Dict[str, Any]] = {}
+        # alias → reconnect attempts (cap so flaky stdio like tavily cannot kill daemon)
+        self._reconnect_attempts: Dict[str, int] = {}
+        self._max_reconnect_attempts = 2
 
     @classmethod
     def for_manus(cls, manus: Any, mcp_connector: Any = None) -> "McpRuntime":
@@ -83,9 +86,68 @@ class McpRuntime:
             logger.error("MCP attach failed (agent continues): %s", exc)
 
     async def detach(self) -> None:
-        await self.local.disconnect_all()
-        self.remote.clear()
+        """Tear down all MCP (process shutdown). Fail-soft — never raises."""
+        try:
+            await self.local.disconnect_all()
+        except BaseException as exc:  # noqa: BLE001
+            logger.warning("mcp local disconnect_all failed: %s", exc)
+        try:
+            self.remote.clear()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("mcp remote clear failed: %s", exc)
         self._attached.clear()
+
+    async def reconnect_failed(self) -> None:
+        """Re-register failed *remote* MCP only.
+
+        Never re-spawns local stdio (tavily/browser_use/…): anyio cancel scopes from
+        a failed stdio reconnect poison Task-1 and kill the next await (LongMemory).
+        Failed stdio stay FAILED until process restart.
+        """
+        try:
+            await self._reconnect_failed_inner()
+        except BaseException as exc:  # noqa: BLE001
+            logger.warning("mcp reconnect_failed aborted: %s", exc)
+
+    async def _reconnect_failed_inner(self) -> None:
+        servers = dict(self._attached or {})
+        if not servers:
+            return
+        by_alias = {str(s.get("alias")): s for s in self.status()}
+        remote_retry: Dict[str, Dict[str, Any]] = {}
+        skipped_local: List[str] = []
+        for alias, cfg in servers.items():
+            if not isinstance(cfg, dict):
+                continue
+            alias_s = str(alias)
+            entry = by_alias.get(alias_s) or {}
+            if entry.get("ok"):
+                self._reconnect_attempts.pop(alias_s, None)
+                continue
+            t = transport_of(cfg)
+            if is_local_transport(t):
+                # Do not retry stdio — see reconnect_failed docstring.
+                skipped_local.append(alias_s)
+                self._reconnect_attempts[alias_s] = self._max_reconnect_attempts
+                continue
+            if is_remote_transport(t):
+                remote_retry[alias_s] = cfg
+        if remote_retry:
+            all_remote = {
+                a: c
+                for a, c in servers.items()
+                if isinstance(c, dict) and is_remote_transport(transport_of(c))
+            }
+            try:
+                self.remote.connect_all(all_remote)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("mcp remote reconnect failed: %s", exc)
+        if skipped_local or remote_retry:
+            logger.debug(
+                "MCP reconnect_failed: skip_local=%s remote=%s",
+                skipped_local,
+                list(remote_retry),
+            )
 
     def status(self) -> List[McpStatusEntry]:
         return self.local.status() + self.remote.status()

@@ -71,6 +71,9 @@ class ChatSessionRegistry:
         self._lock = threading.Lock()
         self._sessions: Dict[str, ChatSession] = {}
         self._default_id: Optional[str] = None
+        # Last session that received a user turn (for Model B workers that
+        # reply after the orchestrator already cleared status=thinking).
+        self._last_user_session_id: Optional[str] = None
 
     def create(self, *, session_id: Optional[str] = None) -> ChatSession:
         sid = (session_id or "").strip() or str(uuid.uuid4())
@@ -96,6 +99,30 @@ class ChatSessionRegistry:
     def get(self, session_id: str) -> Optional[ChatSession]:
         with self._lock:
             return self._sessions.get(session_id)
+
+    def dialogue_for_prompt(
+        self, session_id: str, *, limit: int = 20
+    ) -> List[Dict[str, str]]:
+        """Prior turns for daemon claim (role/content/created_at), oldest→newest."""
+        lim = max(1, min(int(limit), 50))
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if session is None:
+                return []
+            msgs = session.messages[-lim:]
+            out: List[Dict[str, str]] = []
+            for m in msgs:
+                content = (m.content or "").strip()
+                if not content and not (m.media_urls or []):
+                    continue
+                out.append(
+                    {
+                        "role": str(m.role or "user"),
+                        "content": content,
+                        "created_at": str(m.created_at or ""),
+                    }
+                )
+            return out
 
     def add_user_message(
         self,
@@ -130,6 +157,7 @@ class ChatSessionRegistry:
             session.status = "thinking"
             session.active_task_id = task_id
             session.updated_at = utc_now_iso()
+            self._last_user_session_id = session_id
             return session
 
     def append_assistant(
@@ -163,7 +191,19 @@ class ChatSessionRegistry:
                 if session is None:
                     raise KeyError(f"Unknown session_id: {sid}")
             else:
-                if self._default_id and self._default_id in self._sessions:
+                # Prefer the single active UI turn so agents that omit
+                # params.session_id still reply into the waiting chat.
+                thinking = [
+                    s for s in self._sessions.values() if s.status == "thinking"
+                ]
+                if len(thinking) == 1:
+                    session = thinking[0]
+                elif (
+                    self._last_user_session_id
+                    and self._last_user_session_id in self._sessions
+                ):
+                    session = self._sessions[self._last_user_session_id]
+                elif self._default_id and self._default_id in self._sessions:
                     session = self._sessions[self._default_id]
                 else:
                     new_id = str(uuid.uuid4())

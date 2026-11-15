@@ -169,6 +169,12 @@ def test_resolve_agent_mcp_manus_refs():
     assert resolved["browser_use"].command == "uvx"
     assert "fetch" in resolved
     assert resolved["fetch"].args == ["mcp-server-fetch"]
+    assert "rapidocr" in resolved
+    assert resolved["rapidocr"].transport == "stdio"
+    assert resolved["rapidocr"].command == "uvx"
+    assert resolved["rapidocr"].args == ["--with", "mcp<2", "rapidocr-mcp"]
+    assert resolved["rapidocr"].tool_prefix is True
+    assert resolved["rapidocr"].env.get("RAPIDOCR_LANG") == "en"
     # Doc MCPs stay on doc_worker — keep orchestrator context lean.
     assert "kitchensink" not in resolved
     assert "kitchensink_xl" not in resolved
@@ -176,6 +182,15 @@ def test_resolve_agent_mcp_manus_refs():
     remote = remote_only_legacy_map(resolved)
     assert "higgsfield" in remote
     assert remote["higgsfield"]["type"] == "remote"
+    assert "rapidocr" not in remote
+
+
+def test_catalog_has_rapidocr():
+    servers = load_catalog()
+    assert "rapidocr" in servers
+    assert servers["rapidocr"]["transport"] == "stdio"
+    assert servers["rapidocr"]["args"] == ["--with", "mcp<2", "rapidocr-mcp"]
+    assert servers["rapidocr"]["env"]["RAPIDOCR_LANG"] == "en"
 
 
 def test_resolve_agent_mcp_doc_worker_has_kitchensink():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -65,9 +66,16 @@ class LocalMcpAdapter:
                 )
             self._status[alias] = status_ok(alias, transport)
             logger.info("Local MCP connected (%s): %s", transport, alias)
-        except Exception as exc:  # noqa: BLE001
+        except BaseException as exc:  # noqa: BLE001 — CancelledError must not kill daemon
             logger.error("Failed local MCP %s: %s", alias, exc)
             self._status[alias] = status_err(alias, transport, str(exc))
+            # Swallowing CancelledError leaves Task cancelled → next await dies.
+            if isinstance(exc, asyncio.CancelledError):
+                task = asyncio.current_task()
+                uncancel = getattr(task, "uncancel", None) if task else None
+                if callable(uncancel):
+                    while getattr(task, "cancelling", lambda: 0)():
+                        uncancel()
 
     async def connect_all(self, servers: Dict[str, Dict[str, Any]]) -> None:
         for alias, cfg in (servers or {}).items():
@@ -81,5 +89,8 @@ class LocalMcpAdapter:
 
     async def disconnect_all(self) -> None:
         # Empty server_id disconnects all MCP clients on Manus.
-        await self._host.disconnect_mcp_server("")
+        try:
+            await self._host.disconnect_mcp_server("")
+        except BaseException as exc:  # noqa: BLE001 — CancelledError on stdio aclose
+            logger.warning("disconnect_all host error (continuing): %s", exc)
         self._status.clear()

@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from admin.chat_sessions import ChatSessionRegistry, parse_ui_session_id
+from admin.inbound_dialogue import InboundDialogueRegistry
 from admin.connector_credentials import (
     DEFAULT_OAUTH_REDIRECT,
     CredentialResolver,
@@ -33,6 +34,7 @@ from admin.media_store import (
     MAX_MEDIA_BYTES,
     MediaStore,
     effective_public_base,
+    filename_from_static_url,
 )
 from admin.notes_io import DEFAULT_NOTES_PATH
 from admin.orchestrator_runtime import OrchestratorRuntime
@@ -129,6 +131,7 @@ def create_app(
     tool_jobs = ToolJobRegistry()
     orch_tasks = OrchestratorTaskRegistry()
     chat_sessions = ChatSessionRegistry()
+    inbound_dialogue = InboundDialogueRegistry()
     cmd_q: queue.Queue = queue.Queue()
     reply_q: queue.Queue = queue.Queue()
     main_settings = settings or load_main_settings()
@@ -167,6 +170,7 @@ def create_app(
             connectors=connectors,
             credential_resolver=cred_resolver,
             chat_sessions=chat_sessions,
+            inbound_dialogue=inbound_dialogue,
             mcp_pool=mcp_pool,
             media_store=media_store,
         )
@@ -221,6 +225,7 @@ def create_app(
         app.state.connectors = connectors
         app.state.credential_resolver = cred_resolver
         app.state.chat_sessions = chat_sessions
+        app.state.inbound_dialogue = inbound_dialogue
         app.state.media_store = media_store
         app.state.bridge_stop = bridge_stop
         try:
@@ -253,6 +258,8 @@ def create_app(
     # Expose store before lifespan for rare early access; lifespan overwrites same ref.
     app.state.media_store = media_store
     app.state.settings = main_settings
+    app.state.inbound_dialogue = inbound_dialogue
+    app.state.chat_sessions = chat_sessions
 
     def require_main_token(
         credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer_scheme),
@@ -520,17 +527,29 @@ def create_app(
         """Manual inbound (Bearer). Prefer Telegram webhook for bots."""
         _regs, rec = _require_inbound_connector(connector_id, request)
         tasks: OrchestratorTaskRegistry = request.app.state.orchestrator_tasks
-        meta: Optional[Dict[str, Any]] = None
-        if body.chat_id:
-            meta = {"chat_id": str(body.chat_id).strip()}
+        dialogue: InboundDialogueRegistry = request.app.state.inbound_dialogue
+        meta: Dict[str, Any] = {}
+        chat_id_s = str(body.chat_id).strip() if body.chat_id else ""
+        if chat_id_s:
+            meta["chat_id"] = chat_id_s
+            prior = dialogue.prior_for_prompt(rec.connector_id, chat_id_s)
+            if prior:
+                meta["dialogue"] = prior
         try:
             task = tasks.enqueue(
                 body.text,
                 source=f"inbound:{rec.connector_id}",
-                metadata=meta,
+                metadata=meta or None,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if chat_id_s:
+            dialogue.append(
+                rec.connector_id,
+                chat_id_s,
+                role="user",
+                content=body.text,
+            )
         return {"status": "success", "task": task.to_public_dict()}
 
     @app.post("/v1/connectors/{connector_id}/telegram/webhook")
@@ -597,14 +616,28 @@ def create_app(
             text = f"{text.rstrip()}\n\n[Telegram file download failed: {err}]"
 
         tasks: OrchestratorTaskRegistry = request.app.state.orchestrator_tasks
+        dialogue: InboundDialogueRegistry = request.app.state.inbound_dialogue
+        meta = dict(meta) if isinstance(meta, dict) else {}
+        chat_id_s = str(meta.get("chat_id") or "").strip()
+        if chat_id_s:
+            prior = dialogue.prior_for_prompt(rec.connector_id, chat_id_s)
+            if prior:
+                meta["dialogue"] = prior
         try:
             task = tasks.enqueue(
                 text,
                 source=f"inbound:{rec.connector_id}",
-                metadata=meta,
+                metadata=meta or None,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if chat_id_s:
+            dialogue.append(
+                rec.connector_id,
+                chat_id_s,
+                role="user",
+                content=text,
+            )
         return {"status": "success", "task": task.to_public_dict()}
 
     @app.post(
@@ -745,12 +778,31 @@ def create_app(
             raise HTTPException(
                 status_code=400, detail="text or media_urls is required"
             )
-        meta: Optional[Dict[str, Any]] = {"media_urls": urls} if urls else None
+        meta: Dict[str, Any] = {}
+        if urls:
+            store: MediaStore = request.app.state.media_store
+            meta["media_urls"] = urls
+            # Resolve first attachment to local MediaStore path for OCR/tools
+            # (daemon must not pass https URLs into ocr_by_path).
+            for u in urls:
+                fname = filename_from_static_url(u)
+                if not fname:
+                    continue
+                rec = store.resolve(fname) or store.resolve(Path(fname).stem)
+                if rec is None:
+                    continue
+                meta["media_id"] = rec.media_id
+                meta["media_workspace_path"] = str(rec.path.resolve())
+                break
+        # Prior turns (before this user message) → daemon claim dialogue block.
+        prior = chats.dialogue_for_prompt(session_id, limit=20)
+        if prior:
+            meta["dialogue"] = prior
         try:
             task = tasks.enqueue(
                 task_text,
                 source=f"ui:{session_id}",
-                metadata=meta,
+                metadata=meta or None,
             )
             session = chats.add_user_message(
                 session_id,

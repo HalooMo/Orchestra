@@ -23,6 +23,20 @@ def test_parse_ui_session_id():
     assert parse_ui_session_id(None) is None
 
 
+def test_dialogue_for_prompt_returns_prior_turns():
+    reg = ChatSessionRegistry()
+    s = reg.create()
+    reg.add_user_message(s.session_id, "hi", task_id="t1")
+    reg.append_assistant("hello", session_id=s.session_id)
+    turns = reg.dialogue_for_prompt(s.session_id, limit=20)
+    assert len(turns) == 2
+    assert turns[0]["role"] == "user"
+    assert turns[0]["content"] == "hi"
+    assert turns[0]["created_at"]
+    assert turns[1]["role"] == "assistant"
+    assert turns[1]["content"] == "hello"
+
+
 def test_registry_user_and_result():
     reg = ChatSessionRegistry()
     s = reg.get_or_create_default()

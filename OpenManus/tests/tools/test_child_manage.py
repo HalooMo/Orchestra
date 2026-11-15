@@ -173,3 +173,71 @@ async def test_list_workers_without_queues_fails():
     result = await cm.execute(action="list_workers")
     assert result.error
     assert "main" in result.error.lower()
+
+
+@pytest.mark.asyncio
+async def test_start_requires_prompt(queues, agents_dir):
+    write_worker_profile(
+        "browser_like",
+        {
+            "description": "Browser",
+            "rules": "Use browser MCP.",
+            "tools": ["terminate"],
+        },
+    )
+    cmd, reply = queues
+    stub = StubMain(cmd, reply, dry_run=True)
+    stub.start()
+    try:
+        cm = ChildManage(cmd_queue=cmd, reply_queue=reply, timeout=5)
+        missing = await cm.execute(action="start", agent_id="browser_like")
+        assert missing.error
+        assert "prompt" in missing.error.lower()
+
+        blank = await cm.execute(
+            action="start", agent_id="browser_like", prompt="   "
+        )
+        assert blank.error
+        assert "prompt" in blank.error.lower()
+
+        ok = await cm.execute(
+            action="start",
+            agent_id="browser_like",
+            prompt="Open example.com. Origin: ui_desktop.",
+        )
+        assert ok.error is None, ok.error
+        data = json.loads(ok.output)
+        assert data["status"] == "success"
+        assert data["agent_id"] == "browser_like"
+    finally:
+        stub.stop()
+
+
+@pytest.mark.asyncio
+async def test_create_existing_hints_start(queues, agents_dir):
+    write_worker_profile(
+        "exists2",
+        {
+            "description": "x",
+            "rules": "y",
+            "tools": ["terminate"],
+        },
+    )
+    cmd, reply = queues
+    stub = StubMain(cmd, reply, dry_run=True)
+    stub.start()
+    try:
+        cm = ChildManage(cmd_queue=cmd, reply_queue=reply, timeout=5)
+        result = await cm.execute(
+            action="create",
+            agent_id="exists2",
+            environment={
+                "description": "x",
+                "rules": "y",
+                "tools": ["terminate"],
+            },
+        )
+        assert result.error
+        assert "start" in result.error.lower()
+    finally:
+        stub.stop()

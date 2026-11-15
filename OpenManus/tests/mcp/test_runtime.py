@@ -97,3 +97,33 @@ async def test_attach_never_raises_on_adapter_explosion():
         }
     )
     # Agent must continue; no exception.
+
+
+@pytest.mark.asyncio
+async def test_reconnect_failed_does_not_retry_local_stdio():
+    """Stdio reconnect poisons anyio cancel scopes — must never re-spawn on claim."""
+    host = _Host()
+    host.connect_mcp_server = AsyncMock(side_effect=RuntimeError("down"))
+    runtime = McpRuntime(LocalMcpAdapter(host), RemoteMcpAdapter())
+    await runtime.attach(
+        {"tavily": {"transport": "stdio", "command": "uvx", "args": ["tavily"]}}
+    )
+    assert host.connect_mcp_server.await_count == 1
+    await runtime.reconnect_failed()
+    await runtime.reconnect_failed()
+    # Still only the initial attach attempt — no reconnect spawn.
+    assert host.connect_mcp_server.await_count == 1
+    statuses = {s["alias"]: s for s in runtime.status()}
+    assert statuses["tavily"]["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_detach_swallows_disconnect_errors():
+    host = _Host()
+    host.disconnect_mcp_server = AsyncMock(side_effect=asyncio.CancelledError())
+    runtime = McpRuntime(LocalMcpAdapter(host), RemoteMcpAdapter())
+    await runtime.attach({})
+    runtime._attached = {"x": {"transport": "stdio", "command": "c"}}
+    # Must not raise CancelledError out of detach.
+    await runtime.detach()
+    assert runtime._attached == {}
