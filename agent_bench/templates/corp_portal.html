@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Corp portal{% endblock %}
+{% block content %}
+<style>
+  #cookie-wall {
+    position: fixed; inset: 0; background: rgba(0,0,0,.72);
+    display: flex; align-items: center; justify-content: center; z-index: 50;
+  }
+  #cookie-wall .box { background: #fff; padding: 1.5rem; max-width: 28rem; }
+  #kpi { display: none; font-size: 1.4rem; margin-top: 1rem; }
+</style>
+<h2>Корпоративный портал</h2>
+<p>Дашборд доступен после согласия с cookies.</p>
+<div id="kpi"><strong>KPI:</strong> <span id="kpi-val">CORP_KPI_7741</span></div>
+<div id="cookie-wall">
+  <div class="box">
+    <p>Мы используем cookies для аналитики. Продолжить?</p>
+    <button id="accept-cookies" type="button">Принять</button>
+  </div>
+</div>
+<script>
+  document.getElementById('accept-cookies').addEventListener('click', function () {
+    document.getElementById('cookie-wall').style.display = 'none';
+    document.getElementById('kpi').style.display = 'block';
+  });
+</script>
+{% endblock %}

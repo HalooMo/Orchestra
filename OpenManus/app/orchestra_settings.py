@@ -21,6 +21,7 @@ class OrchestraSettings:
     worker_runtime: str = "subprocess"
     vault: str = "file"
     daemon_max_steps: int = 16
+    mode: str = "work"
 
 
 def _from_mapping(raw: Optional[Dict[str, Any]]) -> OrchestraSettings:
@@ -38,6 +39,17 @@ def _from_mapping(raw: Optional[Dict[str, Any]]) -> OrchestraSettings:
     vault = str(data.get("vault") or "").strip().lower()
     if not vault:
         vault = "credential_manager" if sys.platform == "win32" else "file"
+    mode = str(data.get("mode") or "work").strip().lower()
+    aliases = {
+        "работа": "work",
+        "working": "work",
+        "обучение": "train",
+        "training": "train",
+        "learn": "train",
+    }
+    mode = aliases.get(mode, mode)
+    if mode not in {"work", "train"}:
+        mode = "work"
     return OrchestraSettings(
         main_url=main_url,
         main_token=token,
@@ -47,6 +59,7 @@ def _from_mapping(raw: Optional[Dict[str, Any]]) -> OrchestraSettings:
         or "subprocess",
         vault=vault,
         daemon_max_steps=steps,
+        mode=mode,
     )
 
 
@@ -64,6 +77,7 @@ def load_orchestra_settings(path: Optional[Path] = None) -> OrchestraSettings:
             worker_runtime=s.worker_runtime,
             vault=s.vault,
             daemon_max_steps=s.daemon_max_steps,
+            mode=getattr(s, "mode", "work") or "work",
         )
     except ImportError:
         pass

@@ -144,6 +144,52 @@ export async function uploadMedia(file: File): Promise<MediaUploadResult> {
   }
 }
 
+export async function startCaptureSession(): Promise<string> {
+  const res = await apiFetch('/v1/capture/sessions', {
+    method: 'POST',
+    headers: authHeaders(),
+  })
+  const data = await parseJson<{ session: { id: string } }>(res)
+  return data.session.id
+}
+
+async function postCaptureFile(path: string, file: File): Promise<void> {
+  const token = (cachedSettings.mainToken || '').trim()
+  const headers: HeadersInit = {}
+  if (token) headers.Authorization = `Bearer ${token}`
+  const form = new FormData()
+  form.append('file', file)
+  const res = await apiFetch(path, { method: 'POST', headers, body: form })
+  await parseJson(res)
+}
+
+export async function uploadCaptureFrame(
+  sessionId: string,
+  file: File,
+): Promise<void> {
+  await postCaptureFile(`/v1/capture/sessions/${sessionId}/frames`, file)
+}
+
+export async function uploadCaptureAudio(
+  sessionId: string,
+  file: File,
+): Promise<void> {
+  await postCaptureFile(`/v1/capture/sessions/${sessionId}/audio`, file)
+}
+
+export async function stopCaptureSession(
+  sessionId: string,
+): Promise<{ summary: string }> {
+  const res = await apiFetch(`/v1/capture/sessions/${sessionId}/stop`, {
+    method: 'POST',
+    headers: authHeaders(),
+  })
+  const data = await parseJson<{
+    report: { summary: string }
+  }>(res)
+  return { summary: data.report.summary }
+}
+
 export async function fetchOrchestratorStatus(): Promise<{
   status: string
   queued_tasks?: number

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Преподаватели{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <strong>Преподаватели</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>Преподаватели</h2>
+<ul class="list">
+  {% for t in teachers %}
+  <li>
+    <a href="{{ url_for('teacher', teacher_id=t.id) }}">
+      {{ t.name }}
+      <span class="meta">{{ t.title }}</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

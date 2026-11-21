@@ -17,7 +17,7 @@ if str(ORCHESTRA_ROOT) not in sys.path:
 from admin.stub_main import StubMain, write_worker_profile  # noqa: E402
 
 from app.agent.manus import Manus  # noqa: E402
-from app.tool.child_manage import ChildManage  # noqa: E402
+from app.tool.child_manage import ChildManage, ensure_browser_start_url  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -209,6 +209,59 @@ async def test_start_requires_prompt(queues, agents_dir):
         data = json.loads(ok.output)
         assert data["status"] == "success"
         assert data["agent_id"] == "browser_like"
+
+        again = await cm.execute(
+            action="start",
+            agent_id="browser_like",
+            prompt="Open example.com again. Origin: ui_desktop.",
+        )
+        assert again.error
+        assert "already running" in again.error.lower()
+    finally:
+        stub.stop()
+
+
+def test_ensure_browser_start_url_injects_google():
+    out = ensure_browser_start_url(
+        "Open Lewis Hamilton on Instagram. Origin: ui_desktop."
+    )
+    assert "https://www.google.com/search?q=" in out
+    assert "Instagram" in out
+    kept = ensure_browser_start_url(
+        "Open https://www.instagram.com/lewishamilton Origin: ui_desktop."
+    )
+    assert "Start URL:" not in kept
+    assert "instagram.com/lewishamilton" in kept
+
+
+@pytest.mark.asyncio
+async def test_browser_worker_start_injects_http_url(queues, agents_dir):
+    write_worker_profile(
+        "browser_worker",
+        {
+            "description": "Browser",
+            "rules": "Use browser MCP.",
+            "tools": ["terminate"],
+        },
+    )
+    cmd, reply = queues
+    stub = StubMain(cmd, reply, dry_run=True)
+    stub.start()
+    try:
+        cm = ChildManage(cmd_queue=cmd, reply_queue=reply, timeout=5)
+        ok = await cm.execute(
+            action="start",
+            agent_id="browser_worker",
+            prompt="Open Lewis Hamilton on Instagram. Origin: ui_desktop.",
+        )
+        assert ok.error is None, ok.error
+        again = await cm.execute(
+            action="start",
+            agent_id="browser_worker",
+            prompt="Open https://www.instagram.com/x Origin: ui_desktop.",
+        )
+        assert again.error
+        assert "already running" in again.error.lower()
     finally:
         stub.stop()
 

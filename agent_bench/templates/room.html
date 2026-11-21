@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Аудитория {{ room }}{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <a href="{{ url_for('buildings') }}">Корпуса</a><span>/</span>
+  {% if building %}
+  <a href="{{ url_for('building', building_id=building.id) }}">{{ building.name }}</a><span>/</span>
+  {% endif %}
+  <strong>{{ room }}</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>Аудитория {{ room }}</h2>
+{% if building %}<p class="hint">{{ building.name }}, {{ building.address }}</p>{% endif %}
+<p class="warn">В одной аудитории занимаются разные группы — это не замена навигации по группе.</p>
+{% if lessons %}
+<table>
+  <thead>
+    <tr>
+      <th>Группа</th>
+      <th>Неделя</th>
+      <th>День</th>
+      <th>Время</th>
+      <th>Предмет</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in lessons %}
+    <tr>
+      <td>{{ r.group.name }}</td>
+      <td>{{ r.week_label }}</td>
+      <td>{{ r.weekday_label }}</td>
+      <td>{{ r.time }}</td>
+      <td>{{ r.subject }}</td>
+      <td><a href="{{ url_for('lesson', lesson_id=r.id) }}">открыть</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">Занятий в этой аудитории нет.</p>
+{% endif %}
+{% endblock %}

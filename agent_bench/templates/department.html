@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}{{ department.name }}{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <a href="{{ url_for('faculty', slug=faculty.slug) }}">{{ faculty.name }}</a><span>/</span>
+  <strong>{{ department.name }}</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>{{ department.name }}</h2>
+<p class="hint">Выберите курс обучения.</p>
+<ul class="list">
+  {% for c in department.courses %}
+  <li>
+    <a href="{{ url_for('course', slug=department.slug, course=c) }}">
+      {{ c }} курс
+      <span class="meta">группы этого курса</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

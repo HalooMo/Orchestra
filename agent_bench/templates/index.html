@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Факультеты{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация"><strong>Главная</strong></nav>
+{% endblock %}
+{% block content %}
+<p class="hint">Выберите факультет, затем кафедру, курс, группу, тип недели и день. Или воспользуйтесь поиском / объявлениями в боковом меню.</p>
+<h2>Факультеты</h2>
+<ul class="list">
+  {% for faculty in faculties %}
+  <li>
+    <a href="{{ url_for('faculty', slug=faculty.slug) }}">
+      {{ faculty.name }}
+      <span class="meta">{{ faculty.departments|length }} кафедр(ы)</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+<h2>Свежие объявления</h2>
+<div class="cards">
+  {% for item in announcements %}
+  <div class="card">
+    <h3><a href="{{ url_for('announcements') }}">{{ item.title }}</a></h3>
+    <p>{{ item.body }}</p>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any, Dict, Optional
+from urllib.parse import quote_plus
 
 from pydantic import Field
 
@@ -28,6 +30,29 @@ _CHILD_MANAGE_DESCRIPTION = (
 
 _LIFECYCLE_ACTIONS = frozenset({"create", "start", "stop", "delete"})
 _ALL_ACTIONS = _LIFECYCLE_ACTIONS | {"list_workers"}
+_ORIGIN_INLINE = re.compile(
+    r"(?is)\b(?:origin|ui_desktop|session_id|connector_id|chat_id)\s*[:=].*$"
+)
+
+
+def _brief_has_http_url(brief: str) -> bool:
+    low = (brief or "").lower()
+    return "http://" in low or "https://" in low
+
+
+def ensure_browser_start_url(brief: str) -> str:
+    """If the worker brief has no http(s) URL, append a Google search URL.
+
+    Models often start browser_worker with a name/site and no link; the worker
+    still needs a concrete URL. Do not ask the user for one.
+    """
+    text = (brief or "").strip()
+    if not text or _brief_has_http_url(text):
+        return text
+    query_src = _ORIGIN_INLINE.sub("", text).strip() or text
+    query_src = re.sub(r"\s+", " ", query_src)[:180]
+    url = "https://www.google.com/search?q=" + quote_plus(query_src)
+    return f"{text}\nStart URL: {url}"
 
 
 class ChildManage(BaseTool):
@@ -125,14 +150,17 @@ class ChildManage(BaseTool):
                 )
             brief = str(prompt).strip()
             if agent_id == "browser_worker":
-                low = brief.lower()
-                has_url = "http://" in low or "https://" in low
-                if not has_url:
+                brief = ensure_browser_start_url(brief)
+                prompt = brief
+                if not _brief_has_http_url(brief):
                     return self.fail_response(
                         "browser_worker start requires a concrete URL (http/https) "
                         "in prompt plus origin (ui_desktop+session_id or "
-                        "connector_id+chat_id). For greetings/chitchat do not start "
-                        "a browser — reply via connector_tool then terminate."
+                        "connector_id+chat_id). Put https://... in the prompt "
+                        "yourself (e.g. https://www.google.com/search?q=... or a "
+                        "profile URL). Do not ask the user for the link. "
+                        "For greetings/chitchat do not start a browser — reply via "
+                        "connector_tool then terminate."
                     )
 
         request_id = str(uuid.uuid4())
@@ -153,6 +181,12 @@ class ChildManage(BaseTool):
             return self.fail_response("Main returned a non-dict reply")
 
         status = reply.get("status")
+        if status == "success" and action == "start" and reply.get("already_started"):
+            return self.fail_response(
+                f"{agent_id} already running pid={reply.get('pid')}. "
+                "Do not start again. terminate(success) now — the worker "
+                "will send_message on origin."
+            )
         if status == "success":
             if action == "list_workers":
                 workers = reply.get("workers")

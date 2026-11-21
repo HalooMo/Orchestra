@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Контрольные задания{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <strong>Контрольные задания</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>Контрольные задания</h2>
+<p class="hint">
+  Задания проверяют умение агента решать реальные задачи на сайте: ходить по ссылкам,
+  отличать ловушки, пользоваться поиском и обходными путями.
+  Правильные ответы на сайте не подсвечены.
+</p>
+<p class="warn">
+  Для автоматической проверки тестирующий агент использует HTTP API:
+  <code>POST /api/sessions</code>,
+  <code>GET /api/tests</code>,
+  <code>POST /api/tests/&lt;id&gt;/submit</code>,
+  <code>GET /api/sessions/&lt;sid&gt;</code>.
+</p>
+<ul class="list">
+  {% for t in tests %}
+  <li>
+    <a href="{{ url_for('test_detail', test_id=t.id) }}">
+      {{ t.id }}. {{ t.title }}
+      <span class="meta">{{ t.skill }} · {{ t.points }} балл(а/ов)</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

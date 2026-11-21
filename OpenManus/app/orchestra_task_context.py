@@ -23,6 +23,10 @@ _SESSION_ID_IN_TEXT = re.compile(
     r"session_id\s*[:=]\s*[\"']?([0-9a-fA-F-]{36})",
     re.IGNORECASE,
 )
+_SESSION_ID_LINE = re.compile(r"^session_id:\s*(\S+)", re.MULTILINE)
+_SOURCE_LINE = re.compile(r"^source:\s*(\S+)", re.MULTILINE)
+_CONNECTOR_ID_LINE = re.compile(r"^connector_id:\s*(\S+)", re.MULTILINE)
+_CHAT_ID_LINE = re.compile(r"^chat_id:\s*(.+)$", re.MULTILINE)
 
 
 def inbound_connector_id(source: Optional[str]) -> Optional[str]:
@@ -52,6 +56,44 @@ def ui_session_id_from_text(text: Optional[str]) -> Optional[str]:
         return None
     m = _SESSION_ID_IN_TEXT.search(text)
     return m.group(1) if m else None
+
+
+def origin_send_kwargs_from_prompt(text: Optional[str]) -> Optional[Dict[str, Any]]:
+    """connector_tool execute kwargs for origin send_message (text filled by caller)."""
+    if not text or not isinstance(text, str):
+        return None
+    sid = ui_session_id_from_text(text)
+    line = _SESSION_ID_LINE.search(text)
+    if line:
+        sid = line.group(1).strip()
+    src_m = _SOURCE_LINE.search(text)
+    source = src_m.group(1).strip() if src_m else ""
+    if not sid:
+        sid = ui_session_id_from_source(source)
+    if sid:
+        return {
+            "operation": "execute",
+            "connector_id": "ui_desktop",
+            "action": "send_message",
+            "params": {"session_id": sid, "text": ""},
+        }
+    cid = inbound_connector_id(source)
+    if not cid:
+        cm = _CONNECTOR_ID_LINE.search(text)
+        if cm:
+            cid = cm.group(1).strip() or None
+    chat_m = _CHAT_ID_LINE.search(text)
+    chat = (chat_m.group(1).strip() if chat_m else "") or ""
+    if chat in {"(none)", ""}:
+        chat = ""
+    if cid and chat:
+        return {
+            "operation": "execute",
+            "connector_id": cid,
+            "action": "send_message",
+            "params": {"chat_id": chat, "text": ""},
+        }
+    return None
 
 
 def format_dialogue_history(

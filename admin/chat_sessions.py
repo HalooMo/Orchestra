@@ -218,9 +218,9 @@ class ChatSessionRegistry:
                 media_urls=urls,
             )
             session.messages.append(msg)
-            # Unblock Electron UI as soon as the agent delivers text via
-            # ui_desktop — do not wait for task complete / terminate.
+            # Worker/orchestrator ui_desktop reply unblocks the UI.
             session.status = "idle"
+            session.active_task_id = None
             session.updated_at = utc_now_iso()
             return session
 
@@ -231,21 +231,33 @@ class ChatSessionRegistry:
         task_id: str,
         status: str,
     ) -> Optional[ChatSession]:
-        """Clear busy state when a task completes — no auto message append.
+        """Orchestrator complete does not append chat text.
 
-        User-visible replies must come from connector_tool (ui_desktop /
-        Telegram send_message). Complete only unblocks the session.
+        Fail → error. Success with an assistant message after the last user
+        turn → idle. Success with no such reply → stay thinking (Model B
+        worker still delivering via ui_desktop).
         """
         with self._lock:
             session = self._sessions.get(session_id)
             if session is None:
                 return None
-            if status == "success":
-                session.status = "idle"
-            else:
+            if status != "success":
                 session.status = "error"
-            if session.active_task_id == task_id:
-                session.active_task_id = None
+                if session.active_task_id == task_id:
+                    session.active_task_id = None
+            else:
+                last_user = last_asst = -1
+                for i, m in enumerate(session.messages):
+                    role = (m.role or "").lower()
+                    if role == "user":
+                        last_user = i
+                    elif role in ("assistant", "agent", "bot"):
+                        last_asst = i
+                if last_asst > last_user:
+                    session.status = "idle"
+                    if session.active_task_id == task_id:
+                        session.active_task_id = None
+                # else: keep thinking + active_task_id until append_assistant
             session.updated_at = utc_now_iso()
             return session
 

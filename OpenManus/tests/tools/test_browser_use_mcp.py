@@ -98,6 +98,71 @@ async def test_mcp_forwards_text_and_screenshot_content():
 
 
 @pytest.mark.asyncio
+async def test_browser_exec_keyerror_text_gets_hint():
+    from app.tool.mcp import _enrich_browser_exec_output
+
+    out = _enrich_browser_exec_output(
+        'page_text = page_info()["text"]',
+        "KeyError: 'text'",
+    )
+    assert "HINT: page_info()" in out
+    assert "document.body.innerText" in out
+
+
+@pytest.mark.asyncio
+async def test_terminate_blocked_until_answer_letter():
+    from app.schema import AgentState, Function, Message, ToolCall
+    from app.tool.terminate import Terminate
+
+    agent = ToolCallAgent(
+        available_tools=ToolCollection(Terminate()),
+        next_step_prompt="",
+        name="browser_worker",
+    )
+    agent.memory.add_message(
+        Message.user_message(
+            "Finish with ANSWER=<A|B|C|D> after reading the page."
+        )
+    )
+    blocked = await agent.execute_tool(
+        ToolCall(
+            id="t1",
+            type="function",
+            function=Function(name="terminate", arguments='{"status":"success"}'),
+        )
+    )
+    assert "brief requires" in blocked
+    assert agent.state != AgentState.FINISHED
+
+    agent.memory.add_message(
+        Message.from_tool_calls(
+            content="",
+            tool_calls=[
+                ToolCall(
+                    id="c1",
+                    type="function",
+                    function=Function(
+                        name="connector_tool",
+                        arguments=(
+                            '{"action":"send_message","params":{"text":"ANSWER=C ok"}}'
+                        ),
+                    ),
+                )
+            ],
+        )
+    )
+    ok = await agent.execute_tool(
+        ToolCall(
+            id="t2",
+            type="function",
+            function=Function(name="terminate", arguments='{"status":"success"}'),
+        )
+    )
+    assert "Error: brief requires" not in ok
+    assert agent.state == AgentState.FINISHED
+
+
+@pytest.mark.asyncio
 async def test_tool_images_follow_the_tool_result_as_user_messages():
     agent = ToolCallAgent(available_tools=ToolCollection(ImageTool()))
     agent.tool_calls = [

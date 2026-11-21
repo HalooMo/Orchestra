@@ -27,6 +27,7 @@ from app.tool.main_transport import resolve_main_transport
 from app.tool.mcp import MCPClients, MCPClientTool
 from app.tool.mcp_connector import McpConnector
 from app.tool.media_tool import MediaTool
+from app.tool.my_mode import MyMode
 from app.tool.python_execute import PythonExecute
 from app.tool.str_replace_editor import StrReplaceEditor
 from app.tool.time_space import TimeSpace
@@ -41,6 +42,46 @@ shows `browser-use <<'PY'`, pass the Python body to `browser_exec` instead.
 Use `browser_screenshot` when visual inspection is needed. Both tools use the
 same persistent browser-harness session as CLI 3.0.
 """
+_ORCH_BROWSER_TOOL_MARKERS = (
+    "browser_exec",
+    "browser_screenshot",
+    "browser_login",
+    "browser_feedback",
+)
+
+
+def _is_orchestrator_instance(instance: "Manus") -> bool:
+    aid = (getattr(instance, "agent_id", None) or "").strip().lower()
+    return aid in {"", "manus"}
+
+
+def _is_browser_mcp_tool(tool: Any) -> bool:
+    orig = (getattr(tool, "original_name", None) or getattr(tool, "name", "") or "")
+    orig_l = str(orig).lower()
+    name_l = str(getattr(tool, "name", "") or "").lower()
+    sid = str(getattr(tool, "server_id", "") or "").lower()
+    if sid == _BROWSER_USE_SERVER_ID:
+        return True
+    markers = _ORCH_BROWSER_TOOL_MARKERS
+    return any(m in orig_l or m in name_l for m in markers)
+
+
+def _strip_orchestrator_browser_tools(instance: "Manus") -> None:
+    """Orchestrator must not expose browser_use MCP (workers own those tools)."""
+    if not _is_orchestrator_instance(instance):
+        return
+    names = [
+        t.name
+        for t in instance.available_tools.tools
+        if _is_browser_mcp_tool(t)
+    ]
+    for name in names:
+        instance.available_tools.remove_tool(name)
+        logger.warning("Stripped orchestrator browser MCP tool %s", name)
+    if names:
+        main = instance.available_tools.get_tool("main_tool")
+        if isinstance(main, MainTool):
+            main.bind(instance.available_tools)
 
 
 def _default_manus_tools() -> ToolCollection:
@@ -52,6 +93,7 @@ def _default_manus_tools() -> ToolCollection:
         TimeSpace(),
         ConnectorTool(),
         WhisperTranscribe(),
+        MyMode(),
         Terminate(),
     )
     tools.add_tool(MainTool(agent_id="manus").bind(tools))
@@ -168,7 +210,9 @@ class Manus(ToolCallAgent):
     name: str = "Manus"
     description: str = "A versatile agent that can solve various tasks using multiple tools including MCP-based tools"
 
-    system_prompt: str = SYSTEM_PROMPT.format(directory=config.workspace_root)
+    system_prompt: str = SYSTEM_PROMPT.format(
+        directory=config.workspace_root, mode="work"
+    )
     next_step_prompt: str = NEXT_STEP_PROMPT
 
     max_observe: int = 10000
@@ -276,11 +320,12 @@ class Manus(ToolCallAgent):
                     ChildManage(transport=transport, timeout=main_timeout)
                 )
                 _bind_main_transport(instance, transport)
-            # Profile/catalog MCP (browser_use, higgsfield, …) via Runtime first.
+            # Profile/catalog MCP (fetch, higgsfield, …) via Runtime first.
             await instance._attach_mcp_runtime()
             # Legacy OpenManus config.toml [mcp] servers only (no auto browser_use).
             if config.mcp_config.servers:
                 await instance.initialize_mcp_servers()
+            _strip_orchestrator_browser_tools(instance)
         instance.baseline_next_step_prompt = instance.next_step_prompt
         _load_persisted_main_tools(instance)
         instance._initialized = True
@@ -325,6 +370,11 @@ class Manus(ToolCallAgent):
         stdio_env: Optional[Dict[str, str]] = None,
     ) -> None:
         """Connect to an MCP server and add its tools."""
+        if _is_orchestrator_instance(self) and (
+            server_id == _BROWSER_USE_SERVER_ID
+        ):
+            logger.warning("Skipping browser_use MCP on orchestrator")
+            return
         if use_stdio:
             await self.mcp_clients.connect_stdio(
                 server_url,
@@ -343,6 +393,7 @@ class Manus(ToolCallAgent):
             tool for tool in self.mcp_clients.tools if tool.server_id == server_id
         ]
         self.available_tools.add_tools(*new_tools)
+        _strip_orchestrator_browser_tools(self)
 
         resolved_server_id = server_id or server_url
         instructions = self.mcp_clients.server_instructions.get(resolved_server_id)
@@ -420,5 +471,23 @@ class Manus(ToolCallAgent):
             else:
                 await self.initialize_mcp_servers()
             self._initialized = True
+
+        if self.available_tools.get_tool("my_mode") is not None:
+            from app.orchestra_mode import read_mode
+
+            mode = read_mode()
+            self.system_prompt = SYSTEM_PROMPT.format(
+                directory=config.workspace_root, mode=mode
+            )
+            base = self.baseline_next_step_prompt or NEXT_STEP_PROMPT
+            stuck = ""
+            nsp = self.next_step_prompt or ""
+            if nsp.startswith("Observed"):
+                stuck = nsp.split("\n", 1)[0] + "\n"
+            self.next_step_prompt = (
+                stuck
+                + f"Сейчас режим {mode}. Смена только через my_mode.\n"
+                + base.lstrip()
+            )
 
         return await super().think()

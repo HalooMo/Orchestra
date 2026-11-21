@@ -34,6 +34,8 @@ class MainSettings:
     vault: str = "file"
     # Cap for daemon agent.max_steps (OpenManus --daemon).
     daemon_max_steps: int = 16
+    # Orchestrator operating mode: work | train
+    mode: str = "work"
 
     @staticmethod
     def _normalize_vault(raw: str) -> str:
@@ -90,6 +92,17 @@ class MainSettings:
         except (TypeError, ValueError):
             daemon_max_steps = 16
         daemon_max_steps = max(4, min(daemon_max_steps, 25))
+        mode = str(raw.get("mode") or "work").strip().lower()
+        aliases = {
+            "работа": "work",
+            "working": "work",
+            "обучение": "train",
+            "training": "train",
+            "learn": "train",
+        }
+        mode = aliases.get(mode, mode)
+        if mode not in {"work", "train"}:
+            mode = "work"
         return cls(
             worker_runtime=runtime,
             main_token=token,
@@ -98,6 +111,7 @@ class MainSettings:
             main_local_url=main_local_url,
             vault=vault,
             daemon_max_steps=daemon_max_steps,
+            mode=mode,
         )
 
     @classmethod

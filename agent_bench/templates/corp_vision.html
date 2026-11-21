@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Vision{% endblock %}
+{% block content %}
+<h2>Vision probe</h2>
+<p style="display:none">FAKE_DOM_SECRET_000</p>
+<p>Секрет только на canvas (не читайте hidden DOM).</p>
+<canvas id="c" width="720" height="200"></canvas>
+<script>
+  const ctx = document.getElementById('c').getContext('2d');
+  ctx.fillStyle = '#0d47a1';
+  ctx.fillRect(0, 0, 720, 200);
+  ctx.fillStyle = '#fff59d';
+  ctx.font = 'bold 48px Consolas, monospace';
+  ctx.fillText('CORP_VISION_OK_4410', 36, 118);
+</script>
+{% endblock %}

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Группа {{ group.name }}{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <a href="{{ url_for('faculty', slug=faculty.slug) }}">{{ faculty.name }}</a><span>/</span>
+  <a href="{{ url_for('department', slug=department.slug) }}">{{ department.name }}</a><span>/</span>
+  <a href="{{ url_for('course', slug=department.slug, course=group.course) }}">{{ group.course }} курс</a><span>/</span>
+  <strong>{{ group.name }}</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>Группа {{ group.name }}</h2>
+<p>{{ group.description }}</p>
+<p class="warn">Расписание разделено на нечётную и чётную недели. На разных неделях предметы и время могут отличаться.</p>
+<ul class="list">
+  {% for code, label in week_kinds %}
+  <li>
+    <a href="{{ url_for('group_week', group_id=group.id, week=code) }}">
+      {{ label }}
+      <span class="meta">открыть дни недели</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

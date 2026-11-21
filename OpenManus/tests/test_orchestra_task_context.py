@@ -13,8 +13,42 @@ from app.orchestra_task_context import (  # noqa: E402
     build_daemon_user_prompt,
     format_dialogue_history,
     inbound_connector_id,
+    origin_send_kwargs_from_prompt,
     resolve_local_main_url,
 )
+
+
+def test_origin_send_kwargs_ui_session():
+    prompt = build_daemon_user_prompt(
+        {
+            "task_id": "t",
+            "text": "hi",
+            "source": "ui:68e61ff0-3ee6-47ff-ab04-ebd6b503a6d9",
+            "metadata": {},
+        }
+    )
+    kwargs = origin_send_kwargs_from_prompt(prompt)
+    assert kwargs is not None
+    assert kwargs["connector_id"] == "ui_desktop"
+    assert kwargs["action"] == "send_message"
+    assert (
+        kwargs["params"]["session_id"] == "68e61ff0-3ee6-47ff-ab04-ebd6b503a6d9"
+    )
+
+
+def test_origin_send_kwargs_telegram():
+    prompt = build_daemon_user_prompt(
+        {
+            "task_id": "t",
+            "text": "hi",
+            "source": "inbound:tg_main",
+            "metadata": {"chat_id": "12345"},
+        }
+    )
+    kwargs = origin_send_kwargs_from_prompt(prompt)
+    assert kwargs is not None
+    assert kwargs["connector_id"] == "tg_main"
+    assert kwargs["params"]["chat_id"] == "12345"
 
 
 def test_inbound_connector_id():

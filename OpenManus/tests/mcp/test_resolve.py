@@ -165,8 +165,8 @@ def test_resolve_agent_mcp_manus_refs():
     resolved = resolve_agent_mcp("manus")
     assert "higgsfield" in resolved
     assert resolved["higgsfield"].connector_id == "higgsfield_main"
-    assert "browser_use" in resolved
-    assert resolved["browser_use"].command == "uvx"
+    assert "browser_use" not in resolved
+    assert "tavily" not in resolved
     assert "fetch" in resolved
     assert resolved["fetch"].args == ["mcp-server-fetch"]
     assert "rapidocr" in resolved

@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{{ group.name }} — {{ weekday_label }}{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <a href="{{ url_for('group', group_id=group.id) }}">{{ group.name }}</a><span>/</span>
+  <a href="{{ url_for('group_week', group_id=group.id, week=week) }}">{{ week_label }}</a><span>/</span>
+  <strong>{{ weekday_label }}</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>{{ group.name }}: {{ weekday_label }} ({{ week_label }})</h2>
+<p class="hint">Всего занятий: {{ total }}. Страница {{ page }} из {{ pages }}.</p>
+{% if lessons %}
+<table>
+  <thead>
+    <tr>
+      <th>Время</th>
+      <th>Предмет</th>
+      <th>Тип</th>
+      <th>Детали</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for lesson in lessons %}
+    <tr>
+      <td>{{ lesson.time }}</td>
+      <td>{{ lesson.subject }}</td>
+      <td>{{ lesson.type }}</td>
+      <td><a href="{{ url_for('lesson', lesson_id=lesson.id) }}">открыть занятие</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+<div class="pager">
+  {% if page > 1 %}
+  <a href="{{ url_for('day', group_id=group.id, week=week, weekday=weekday, page=page-1) }}">← предыдущая</a>
+  {% endif %}
+  <span class="current">стр. {{ page }} / {{ pages }}</span>
+  {% if page < pages %}
+  <a href="{{ url_for('day', group_id=group.id, week=week, weekday=weekday, page=page+1) }}">следующая →</a>
+  {% endif %}
+</div>
+{% else %}
+<p class="empty">В этот день на выбранной неделе занятий нет.</p>
+{% endif %}
+{% endblock %}

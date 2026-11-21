@@ -111,6 +111,35 @@
   background: var(--accent-soft);
 }
 
+.btn-record {
+  cursor: pointer;
+  color: var(--text);
+  background: var(--panel);
+}
+
+.btn-record:hover:not(:disabled) {
+  border-color: #f3c6c2;
+  color: #b42318;
+  background: #fff1f1;
+}
+
+.btn-record:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-record-on {
+  color: #fff;
+  border-color: #b42318;
+  background: #b42318;
+}
+
+.btn-record-on:hover:not(:disabled) {
+  color: #fff;
+  background: #9b1c14;
+  border-color: #9b1c14;
+}
+
 .status-idle,
 .status-loading {
   color: #3f7a55;
@@ -290,6 +319,17 @@
   border-radius: 12px;
   font-size: 0.9rem;
   line-height: 1.45;
+}
+
+.capture-report {
+  margin: 0 1.5rem 0.65rem;
+  padding: 0.75rem 0.95rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
 }
 
 .composer {

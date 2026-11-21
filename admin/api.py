@@ -15,6 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from admin.capture_store import CaptureStore, MAX_INGEST_BYTES
 from admin.chat_sessions import ChatSessionRegistry, parse_ui_session_id
 from admin.inbound_dialogue import InboundDialogueRegistry
 from admin.connector_credentials import (
@@ -126,6 +127,7 @@ def create_app(
     connectors_path: Optional[Path] = None,
     credential_resolver: Optional[CredentialResolver] = None,
     media_root: Optional[Path] = None,
+    capture_root: Optional[Path] = None,
 ) -> FastAPI:
     registry = AgentRegistry()
     tool_jobs = ToolJobRegistry()
@@ -138,6 +140,7 @@ def create_app(
     static_dir = Path(media_root) if media_root else DEFAULT_STATIC_DIR
     static_dir.mkdir(parents=True, exist_ok=True)
     media_store = MediaStore(static_dir)
+    capture_store = CaptureStore(capture_root)
     # dry_run / tests: prefer file vault unless caller injects one.
     if vault is not None:
         vault_impl = vault
@@ -227,6 +230,7 @@ def create_app(
         app.state.chat_sessions = chat_sessions
         app.state.inbound_dialogue = inbound_dialogue
         app.state.media_store = media_store
+        app.state.capture_store = capture_store
         app.state.bridge_stop = bridge_stop
         try:
             yield
@@ -257,6 +261,7 @@ def create_app(
     )
     # Expose store before lifespan for rare early access; lifespan overwrites same ref.
     app.state.media_store = media_store
+    app.state.capture_store = capture_store
     app.state.settings = main_settings
     app.state.inbound_dialogue = inbound_dialogue
     app.state.chat_sessions = chat_sessions
@@ -720,6 +725,73 @@ def create_app(
         base = effective_public_base(settings.public_base, settings.main_url)
         return {"status": "success", **rec.to_public_dict(base)}
 
+    # --- Local screen/mic capture (Electron → SQLite text reports) ---
+
+    @app.post("/v1/capture/sessions", dependencies=[Depends(require_main_token)])
+    def capture_start(request: Request) -> Dict[str, Any]:
+        store: CaptureStore = request.app.state.capture_store
+        return {"status": "success", "session": store.start_session()}
+
+    @app.post(
+        "/v1/capture/sessions/{session_id}/frames",
+        dependencies=[Depends(require_main_token)],
+    )
+    async def capture_frame(
+        session_id: str,
+        request: Request,
+        file: UploadFile = File(...),
+    ) -> Dict[str, Any]:
+        store: CaptureStore = request.app.state.capture_store
+        data = await file.read()
+        if len(data) > MAX_INGEST_BYTES:
+            raise HTTPException(status_code=413, detail="frame too large")
+        name = file.filename or "frame.jpg"
+        suffix = Path(name).suffix or ".jpg"
+        try:
+            rec = store.add_frame(session_id, data, suffix=suffix)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Unknown capture session")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": "success", **rec}
+
+    @app.post(
+        "/v1/capture/sessions/{session_id}/audio",
+        dependencies=[Depends(require_main_token)],
+    )
+    async def capture_audio(
+        session_id: str,
+        request: Request,
+        file: UploadFile = File(...),
+    ) -> Dict[str, Any]:
+        store: CaptureStore = request.app.state.capture_store
+        data = await file.read()
+        if len(data) > MAX_INGEST_BYTES:
+            raise HTTPException(status_code=413, detail="audio too large")
+        name = file.filename or "mic.webm"
+        suffix = Path(name).suffix or ".webm"
+        try:
+            rec = store.add_audio(session_id, data, suffix=suffix)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Unknown capture session")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": "success", **rec}
+
+    @app.post(
+        "/v1/capture/sessions/{session_id}/stop",
+        dependencies=[Depends(require_main_token)],
+    )
+    def capture_stop(session_id: str, request: Request) -> Dict[str, Any]:
+        store: CaptureStore = request.app.state.capture_store
+        try:
+            out = store.stop_and_report(session_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Unknown capture session")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": "success", **out}
+
     # --- Agent UI chat (step 5): single session + poll ---
 
     @app.get("/v1/chat/session", dependencies=[Depends(require_main_token)])
@@ -757,11 +829,6 @@ def create_app(
         session = chats.get(session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="Unknown session_id")
-        if session.status == "thinking" and session.active_task_id:
-            raise HTTPException(
-                status_code=409,
-                detail="Session is busy; wait for the current reply",
-            )
         display_text = (body.text or "").strip()
         urls = [
             u.strip()

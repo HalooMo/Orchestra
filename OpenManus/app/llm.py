@@ -43,7 +43,10 @@ MULTIMODAL_MODELS = [
     "claude-3-haiku-20240307",
     "openai/gpt-4o-mini",
     "anthropic/claude-opus-5.5",
-    "deepseek/deepseek-v3.2-exp"
+    "anthropic/claude-sonnet-5.5",
+    "google/gemini-2.5-flash-lite",
+    "google/gemini-2.5-pro",
+    # deepseek/deepseek-v3.2-exp via polza.ai rejects imageInput — omit here.
 ]
 
 
@@ -371,6 +374,33 @@ class LLM:
                 elif not supports_images and message.get("base64_image"):
                     # Just remove the base64_image field and keep the text content
                     del message["base64_image"]
+                    note = (
+                        "[Image omitted: current model has no vision. "
+                        "Use browser_exec to read page text, or OCR by path.]"
+                    )
+                    content = message.get("content")
+                    if isinstance(content, str):
+                        message["content"] = f"{content}\n{note}".strip()
+                    elif not content:
+                        message["content"] = note
+                # Drop leftover image_url parts if a prior turn already expanded them.
+                if not supports_images and isinstance(message.get("content"), list):
+                    kept = []
+                    for item in message["content"]:
+                        if isinstance(item, dict) and item.get("type") == "image_url":
+                            continue
+                        kept.append(item)
+                    if not kept:
+                        kept = [
+                            {
+                                "type": "text",
+                                "text": (
+                                    "[Images stripped: model has no vision. "
+                                    "Use browser_exec text or OCR.]"
+                                ),
+                            }
+                        ]
+                    message["content"] = kept
 
                 if "content" in message or "tool_calls" in message:
                     formatted_messages.append(sanitize_message_tool_names(message))

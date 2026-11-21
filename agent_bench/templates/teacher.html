@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}{{ teacher.name }}{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <a href="{{ url_for('teachers') }}">Преподаватели</a><span>/</span>
+  <strong>{{ teacher.name }}</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>{{ teacher.name }}</h2>
+<p class="hint">{{ teacher.title }}{% if department %} · {{ department.name }}{% endif %}</p>
+<p class="warn">У преподавателя несколько групп с похожими предметами — сверяйте группу и неделю.</p>
+{% if lessons %}
+<table>
+  <thead>
+    <tr>
+      <th>Группа</th>
+      <th>Неделя</th>
+      <th>День</th>
+      <th>Время</th>
+      <th>Предмет</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in lessons %}
+    <tr>
+      <td>{{ r.group.name }}</td>
+      <td>{{ r.week_label }}</td>
+      <td>{{ r.weekday_label }}</td>
+      <td>{{ r.time }}</td>
+      <td>{{ r.subject }}</td>
+      <td><a href="{{ url_for('lesson', lesson_id=r.id) }}">открыть</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">Занятий нет.</p>
+{% endif %}
+{% endblock %}

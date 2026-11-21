@@ -13,6 +13,10 @@ import {
   pollSession,
   saveSettings,
   sendMessage,
+  startCaptureSession,
+  stopCaptureSession,
+  uploadCaptureAudio,
+  uploadCaptureFrame,
   uploadMedia,
   type ChatSession,
 } from './api'
@@ -24,6 +28,7 @@ import {
 } from './dropFiles'
 import type { OrchestraSettings } from './orchestra'
 import { SettingsDialog } from './SettingsDialog'
+import { startScreenRecord, type ScreenRecorder } from './screenRecord'
 import './App.css'
 
 const EMPTY_SETTINGS: OrchestraSettings = {
@@ -56,6 +61,11 @@ export default function App() {
   const fileRef = useRef<HTMLInputElement>(null)
   const pollFailRef = useRef(0)
   const dragDepthRef = useRef(0)
+  const recorderRef = useRef<ScreenRecorder | null>(null)
+  const captureIdRef = useRef<string | null>(null)
+  const [recording, setRecording] = useState(false)
+  const [recordBusy, setRecordBusy] = useState(false)
+  const [captureReport, setCaptureReport] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -287,7 +297,6 @@ export default function App() {
     if (!session || sending || uploading) return
     const text = draft.trim()
     if (!text && pendingUrls.length === 0) return
-    if (session.status === 'thinking') return
     setSending(true)
     setError(null)
     try {
@@ -315,13 +324,63 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    return () => {
+      void recorderRef.current?.stop()
+      recorderRef.current = null
+    }
+  }, [])
+
+  const onToggleRecord = async () => {
+    if (!window.orchestra || recordBusy) return
+    setError(null)
+    if (!recording) {
+      setRecordBusy(true)
+      try {
+        const sid = await startCaptureSession()
+        captureIdRef.current = sid
+        recorderRef.current = await startScreenRecord({
+          onFrame: (file) => uploadCaptureFrame(sid, file),
+          onAudio: (file) => uploadCaptureAudio(sid, file),
+        })
+        setRecording(true)
+        setCaptureReport(null)
+      } catch (err) {
+        captureIdRef.current = null
+        setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setRecordBusy(false)
+      }
+      return
+    }
+    setRecordBusy(true)
+    try {
+      const rec = recorderRef.current
+      const sid = captureIdRef.current
+      recorderRef.current = null
+      captureIdRef.current = null
+      setRecording(false)
+      if (rec) await rec.stop()
+      if (!sid) {
+        setError('Нет сессии записи.')
+        return
+      }
+      const out = await stopCaptureSession(sid)
+      setCaptureReport(out.summary)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRecordBusy(false)
+    }
+  }
+
   const onSaveSettings = async (next: OrchestraSettings) => {
     const saved = await saveSettings(next)
     setSettings(saved)
     await load()
   }
 
-  const busy = session?.status === 'thinking' || sending || uploading
+  const busy = sending || uploading
 
   return (
     <div
@@ -348,6 +407,18 @@ export default function App() {
             {session?.status ?? 'loading'}
           </span>
           <span className="pill muted">orch: {orchStatus}</span>
+          <button
+            type="button"
+            className={`pill btn-record${recording ? ' btn-record-on' : ''}`}
+            disabled={!window.orchestra || recordBusy}
+            onClick={() => void onToggleRecord()}
+          >
+            {recordBusy
+              ? '…'
+              : recording
+                ? 'Стоп и отчёт'
+                : 'Запись экрана'}
+          </button>
           <button
             type="button"
             className="pill btn-settings"
@@ -421,6 +492,9 @@ export default function App() {
       </main>
 
       {error && <div className="banner-error">{error}</div>}
+      {captureReport && (
+        <pre className="capture-report">{captureReport}</pre>
+      )}
 
       <footer className="composer">
         <div className="attach-list">
@@ -480,8 +554,8 @@ export default function App() {
           Send
         </button>
         <p className="hint">
-          Enter to send · Attach or drop files/folders · Agent files as download
-          links
+          Enter to send · Запись экрана, повторно Стоп и отчёт · Attach or drop
+          files
         </p>
       </footer>
 

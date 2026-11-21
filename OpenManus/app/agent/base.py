@@ -135,6 +135,8 @@ class BaseAgent(BaseModel, ABC):
         self.reset_tool_success_streak()
         if hasattr(self, "_origin_send_count"):
             self._origin_send_count = 0
+        if hasattr(self, "no_tool_streak"):
+            self.no_tool_streak = 0
         if self.baseline_next_step_prompt is not None:
             self.next_step_prompt = self.baseline_next_step_prompt
         if clear_memory:
@@ -226,11 +228,20 @@ class BaseAgent(BaseModel, ABC):
                 # Check for stuck state
                 if self.is_stuck():
                     self.handle_stuck_state()
+                    if self.state == AgentState.FINISHED:
+                        flusher = getattr(
+                            self, "_flush_orphan_thoughts_and_finish", None
+                        )
+                        if callable(flusher):
+                            await flusher(reason="stuck")
 
                 results.append(f"Step {self.current_step}: {step_result}")
 
             if self.current_step >= self.max_steps:
                 results.append(f"Terminated: Reached max steps ({self.max_steps})")
+                flusher = getattr(self, "_flush_orphan_thoughts_and_finish", None)
+                if callable(flusher):
+                    await flusher(reason="max_steps")
             # Always reset so the agent can be reused (e.g. next PlanningFlow step)
             self.current_step = 0
         await SANDBOX_CLIENT.cleanup()
@@ -246,6 +257,15 @@ class BaseAgent(BaseModel, ABC):
     def handle_stuck_state(self):
         """Handle stuck state by adding a prompt to change strategy."""
         if self.tool_fail_streak >= self.tool_fail_threshold:
+            err = (self.last_tool_fail_obs or "").lower()
+            # Soft stuck prompts are ignored by some models (empty send_message loop).
+            if "params.text" in err or "send_message needs non-empty" in err:
+                logger.warning(
+                    "Hard-stop: repeating empty send_message params.text"
+                )
+                self.state = AgentState.FINISHED
+                self.reset_tool_fail_streak()
+                return
             stuck_prompt = (
                 "Observed the same tool error repeating. Change the tool arguments "
                 "or send_message on origin then terminate — do not repeat the same "
@@ -254,10 +274,9 @@ class BaseAgent(BaseModel, ABC):
             # Allow another pair of identical fails before re-injecting.
             self.reset_tool_fail_streak()
         else:
-            stuck_prompt = (
-                "Observed duplicate responses. Consider new strategies and avoid "
-                "repeating ineffective paths already attempted."
-            )
+            logger.warning("Hard-stop: duplicate assistant content (thoughts-only loop)")
+            self.state = AgentState.FINISHED
+            return
         self.next_step_prompt = f"{stuck_prompt}\n{self.next_step_prompt or ''}"
         logger.warning(f"Agent detected stuck state. Added prompt: {stuck_prompt}")
 

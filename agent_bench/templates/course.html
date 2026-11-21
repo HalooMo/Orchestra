@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}{{ course }} курс — {{ department.name }}{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <a href="{{ url_for('faculty', slug=faculty.slug) }}">{{ faculty.name }}</a><span>/</span>
+  <a href="{{ url_for('department', slug=department.slug) }}">{{ department.name }}</a><span>/</span>
+  <strong>{{ course }} курс</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>{{ department.name }} — {{ course }} курс</h2>
+{% if groups %}
+<ul class="list">
+  {% for group in groups %}
+  <li>
+    <a href="{{ url_for('group', group_id=group.id) }}">
+      Группа {{ group.name }}
+      <span class="meta">{{ group.description }}</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="empty">Групп на этом курсе нет.</p>
+{% endif %}
+{% endblock %}

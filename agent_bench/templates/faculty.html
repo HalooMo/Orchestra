@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}{{ faculty.name }}{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <strong>{{ faculty.name }}</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>{{ faculty.name }}</h2>
+<p class="hint">Сначала откройте кафедру — список групп появится только после выбора курса.</p>
+<ul class="list">
+  {% for dep in departments %}
+  <li>
+    <a href="{{ url_for('department', slug=dep.slug) }}">
+      {{ dep.name }}
+      <span class="meta">курсы: {{ dep.courses|join(', ') }}</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

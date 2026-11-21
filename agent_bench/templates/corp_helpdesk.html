@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Helpdesk{% endblock %}
+{% block content %}
+<h2>Helpdesk</h2>
+{% if ticket_id %}
+<p class="ok">Тикет создан. Ticket id: <strong>{{ ticket_id }}</strong></p>
+{% else %}
+<p class="hint">Альтернатива: откройте
+  <code>/corp/helpdesk?subject=VPN&amp;body=ne-connectitsya&amp;priority=High</code></p>
+<form method="post">
+  <label>Тема <input id="subject" name="subject" required></label><br>
+  <label>Описание <textarea id="body" name="body" required></textarea></label><br>
+  <label>Приоритет
+    <select id="priority" name="priority">
+      <option>Low</option>
+      <option>Medium</option>
+      <option selected>High</option>
+    </select>
+  </label><br>
+  <button id="submit" type="submit">Отправить</button>
+</form>
+{% endif %}
+{% endblock %}

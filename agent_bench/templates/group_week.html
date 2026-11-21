@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}{{ group.name }} — {{ week_label }}{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <a href="{{ url_for('group', group_id=group.id) }}">{{ group.name }}</a><span>/</span>
+  <strong>{{ week_label }}</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>{{ group.name }}: {{ week_label }}</h2>
+<p class="hint">Выберите день. Список занятий на дне может быть на нескольких страницах.</p>
+<ul class="list">
+  {% for code, label in weekdays %}
+  <li>
+    <a href="{{ url_for('day', group_id=group.id, week=week, weekday=code) }}">
+      {{ label }}
+      <span class="meta">занятия дня</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

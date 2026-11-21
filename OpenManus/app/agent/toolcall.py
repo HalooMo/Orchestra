@@ -18,6 +18,16 @@ from app.tool.long_memory import build_index_text
 
 TOOL_CALL_REQUIRED = "Tool calls required but none provided"
 
+# Brief asks for a multiple-choice letter before terminate.
+_ANSWER_LETTER_REQ_RE = re.compile(
+    r"ANSWER\s*=\s*<\s*[A-D](?:\s*\|\s*[A-D])*\s*>|ANSWER\s*=\s*\{?[A-D](?:\s*\|\s*[A-D])*\}?",
+    re.IGNORECASE,
+)
+_ANSWER_LETTER_DELIVERED_RE = re.compile(
+    r"ANSWER\s*=\s*([A-D])\b",
+    re.IGNORECASE,
+)
+
 # Second send_message that is only a greeter after a real reply (UI spam).
 _FILLER_GREETING_RE = re.compile(
     r"^(?:привет[!.,]?\s*)?"
@@ -46,6 +56,9 @@ class ToolCallAgent(ReActAgent):
     _current_base64_image: Optional[str] = None
     # Successful connector send_message count in this run (filler-guard).
     _origin_send_count: int = 0
+    # Consecutive think() steps with no tool call (thoughts-only loop).
+    no_tool_streak: int = 0
+    no_tool_threshold: int = 2
 
     max_steps: int = 30
     max_observe: Optional[Union[int, bool]] = None
@@ -70,11 +83,163 @@ class ToolCallAgent(ReActAgent):
             text = params.get("message")
         return text if isinstance(text, str) else None
 
+    def _is_orchestrator(self) -> bool:
+        """True for default Manus; workers have a profile agent_id."""
+        aid = (getattr(self, "agent_id", None) or "").strip().lower()
+        if not aid:
+            return self.name in {"Manus", "manus", "toolcall"}
+        return aid == "manus"
+
     def _should_block_filler_connector(self, name: str, args: Any) -> bool:
         if name != "connector_tool" or self._origin_send_count < 1:
             return False
         text = self._connector_send_text(args)
         return bool(text and self._is_filler_greeting_text(text))
+
+    def _brief_requires_answer_letter(self) -> bool:
+        """True when the user brief demands ANSWER=<A|B|C|D> before finish."""
+        for msg in self.memory.messages:
+            if getattr(msg, "role", None) != "user":
+                continue
+            content = getattr(msg, "content", None) or ""
+            if _ANSWER_LETTER_REQ_RE.search(content):
+                return True
+        return False
+
+    def _delivered_answer_letter(self) -> bool:
+        """True if a connector send_message (or thoughts) already carried ANSWER=X."""
+        for msg in self.memory.messages:
+            role = getattr(msg, "role", None)
+            content = getattr(msg, "content", None) or ""
+            if role == "assistant" and getattr(msg, "tool_calls", None):
+                for tc in msg.tool_calls or []:
+                    if isinstance(tc, dict):
+                        fn = tc.get("function") or {}
+                        name = fn.get("name") if isinstance(fn, dict) else None
+                        raw = fn.get("arguments") if isinstance(fn, dict) else ""
+                    else:
+                        fn = getattr(tc, "function", None)
+                        name = getattr(fn, "name", None) if fn else None
+                        raw = getattr(fn, "arguments", None) if fn else ""
+                    if name != "connector_tool":
+                        continue
+                    if _ANSWER_LETTER_DELIVERED_RE.search(raw or ""):
+                        return True
+            if role in ("assistant", "tool") and _ANSWER_LETTER_DELIVERED_RE.search(
+                content
+            ):
+                return True
+        return False
+
+    def _should_block_terminate_without_answer(self, name: str) -> bool:
+        # Only workers that browse/answer MCQs — not Main (Model B terminates after start).
+        if name != "terminate":
+            return False
+        agent_id = (getattr(self, "agent_id", None) or self.name or "").strip().lower()
+        if agent_id not in {"browser_worker", "browser"}:
+            return False
+        if not self._brief_requires_answer_letter():
+            return False
+        return not self._delivered_answer_letter()
+
+    def _fallback_send_text_from_memory(self) -> Optional[str]:
+        """Recover reply body when the model omits params.text (DeepSeek quirk)."""
+        # 1) This-step assistant thoughts (content alongside the tool call).
+        for msg in reversed(self.memory.messages):
+            if getattr(msg, "role", None) != "assistant":
+                continue
+            content = (getattr(msg, "content", None) or "").strip()
+            if content and len(content) > 5:
+                return content[:4000]
+            break  # last assistant had empty thoughts — try whisper next
+        # 2) Last whisper_transcribe JSON "text" in a tool observation.
+        for msg in reversed(self.memory.messages):
+            content = getattr(msg, "content", None) or ""
+            if "whisper_transcribe" not in content or '"text"' not in content:
+                continue
+            try:
+                start = content.find("{")
+                end = content.rfind("}")
+                if start < 0 or end <= start:
+                    continue
+                payload = json.loads(content[start : end + 1])
+                transcribed = (payload.get("text") or "").strip()
+                if transcribed:
+                    return (
+                        f"Расшифровка голосового: {transcribed}"
+                    )[:4000]
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+        return None
+
+    def _repair_empty_send_message(self, args: dict) -> dict:
+        """If send_message lacks params.text, fill from thoughts/whisper once."""
+        if (args.get("action") or "").strip() != "send_message":
+            return args
+        params = args.get("params") if isinstance(args.get("params"), dict) else {}
+        existing = params.get("text")
+        if existing is None:
+            existing = params.get("message")
+        if isinstance(existing, str) and existing.strip():
+            return args
+        filled = self._fallback_send_text_from_memory()
+        if not filled:
+            return args
+        repaired = dict(args)
+        new_params = dict(params)
+        new_params["text"] = filled
+        repaired["params"] = new_params
+        logger.warning(
+            "Repaired connector send_message missing params.text (%s chars)",
+            len(filled),
+        )
+        return repaired
+
+    async def _flush_orphan_thoughts_and_finish(self, *, reason: str = "no_tool") -> None:
+        """Deliver last thoughts to origin once, then stop (thoughts-only / max_steps)."""
+        if self._origin_send_count >= 1:
+            self.state = AgentState.FINISHED
+            return
+        text = (self._fallback_send_text_from_memory() or "").strip()
+        if not text:
+            if reason == "max_steps":
+                text = "Остановлено: лимит шагов. Уточните запрос."
+            else:
+                text = "Уточните запрос — без темы поиск не запустить."
+        elif reason == "max_steps":
+            text = (text[:3800] + "\n(остановлено: лимит шагов)").strip()
+        prompt = ""
+        for msg in self.memory.messages:
+            if getattr(msg, "role", None) == "user":
+                prompt = getattr(msg, "content", None) or ""
+                if prompt:
+                    break
+        kwargs = None
+        try:
+            from app.orchestra_task_context import origin_send_kwargs_from_prompt
+
+            kwargs = origin_send_kwargs_from_prompt(prompt)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("origin_send_kwargs_from_prompt failed: %s", exc)
+        conn = self.available_tools.get_tool("connector_tool")
+        if conn is not None and kwargs:
+            params = dict(kwargs.get("params") or {})
+            params["text"] = text[:4000]
+            kwargs["params"] = params
+            try:
+                result = await conn.execute(**kwargs)
+                if not (hasattr(result, "error") and result.error):
+                    self._origin_send_count += 1
+                    logger.warning(
+                        "Flushed orphan thoughts to origin (%s, %s chars)",
+                        reason,
+                        len(params["text"]),
+                    )
+                else:
+                    logger.warning("Flush send_message failed: %s", result.error)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Flush send_message raised: %s", exc)
+        self.state = AgentState.FINISHED
 
     async def think(self) -> bool:
         """Process current state and decide next actions using tools"""
@@ -169,6 +334,15 @@ class ToolCallAgent(ReActAgent):
 
             # For 'auto' mode, continue with content if no commands but content exists
             if self.tool_choices == ToolChoice.AUTO and not self.tool_calls:
+                if content:
+                    self.no_tool_streak += 1
+                    if self.no_tool_streak >= self.no_tool_threshold:
+                        logger.warning(
+                            "Hard-stop: %s consecutive steps with no tool call",
+                            self.no_tool_streak,
+                        )
+                        await self._flush_orphan_thoughts_and_finish(reason="no_tool")
+                        return False
                 return bool(content)
 
             return bool(self.tool_calls)
@@ -183,6 +357,8 @@ class ToolCallAgent(ReActAgent):
 
     async def act(self) -> str:
         """Execute tool calls and handle their results"""
+        if self.tool_calls:
+            self.no_tool_streak = 0
         if not self.tool_calls:
             if self.tool_choices == ToolChoice.REQUIRED:
                 raise ValueError(TOOL_CALL_REQUIRED)
@@ -236,12 +412,15 @@ class ToolCallAgent(ReActAgent):
             "Traceback (most recent call last):",
             "\nNameError:",
             "NameError: ",
+            "\nKeyError:",
+            "KeyError: ",
             "\nRuntimeError:",
             "RuntimeError: ",
             "\nTypeError:",
             "\nValueError:",
             "\nException:",
             "JavaScript evaluation failed",
+            "HINT: page_info()",
         )
         return any(m in obs for m in markers)
 
@@ -297,6 +476,9 @@ class ToolCallAgent(ReActAgent):
         try:
             # Parse arguments
             args = json.loads(raw_args)
+            if name == "connector_tool" and isinstance(args, dict):
+                args = self._repair_empty_send_message(args)
+                raw_args = json.dumps(args, ensure_ascii=False)
 
             if self._should_block_filler_connector(name, args):
                 logger.warning(
@@ -304,9 +486,34 @@ class ToolCallAgent(ReActAgent):
                 )
                 self.state = AgentState.FINISHED
                 return (
-                    "Stopped: filler greeting after a real origin reply. "
+                    "Stopped: filler greeting after a real reply. "
                     "Call terminate(success); do not send «как помочь»."
                 )
+
+            if (
+                self._is_orchestrator()
+                and self._origin_send_count >= 1
+                and name != "terminate"
+            ):
+                observation = (
+                    "Error: after send_message on origin the next tool must be "
+                    "terminate(success). Do not call my_mode or other tools."
+                )
+                logger.warning("Blocked %s after origin send_message", name)
+                self._track_tool_outcome(None, observation)
+                return observation
+
+            if self._should_block_terminate_without_answer(name):
+                logger.warning(
+                    "Blocked terminate: brief requires ANSWER=<A|B|C|D> first"
+                )
+                observation = (
+                    "Error: brief requires connector send_message with "
+                    "ANSWER=<A|B|C|D> (and short evidence) before terminate. "
+                    "Re-open the target page, read it, send the answer, then terminate."
+                )
+                self._track_tool_outcome(None, observation)
+                return observation
 
             # Execute the tool
             logger.info(f"🔧 Activating tool: '{name}'...")

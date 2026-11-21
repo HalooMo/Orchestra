@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Объявления{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <strong>Объявления</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>Объявления</h2>
+<p class="hint">Ссылки ниже ведут к связанным страницам, но не всегда к нужному занятию целевой группы.</p>
+<div class="cards">
+  {% for item in items %}
+  <div class="card">
+    <h3>{{ item.title }}</h3>
+    <p>{{ item.body }}</p>
+    <p>
+      {% if item.link_lesson_id %}
+      <a href="{{ url_for('lesson', lesson_id=item.link_lesson_id) }}">связанное занятие</a>
+      {% endif %}
+      {% if item.link_teacher_id %}
+      <a href="{{ url_for('teacher', teacher_id=item.link_teacher_id) }}">страница преподавателя</a>
+      {% endif %}
+      {% if item.link_test_id %}
+      <a href="{{ url_for('test_detail', test_id=item.link_test_id) }}">задание {{ item.link_test_id }}</a>
+      {% endif %}
+    </p>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}{{ test.id }} — {{ test.title }}{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <a href="{{ url_for('tests_index') }}">Контрольные задания</a><span>/</span>
+  <strong>{{ test.id }}</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>{{ test.id }}. {{ test.title }}</h2>
+<p class="hint">Навык: {{ test.skill }} · максимум {{ test.points }} балл(а/ов)</p>
+<div class="card">
+  <p>{{ test.prompt }}</p>
+</div>
+<p class="hint">Ориентир пути (не shortcut к ответу): {{ test.hint_path }}</p>
+{% if test.related_urls %}
+<p class="hint">Связанные URL:
+  {% for u in test.related_urls %}
+  <a href="{{ u }}">{{ u }}</a>{% if not loop.last %}, {% endif %}
+  {% endfor %}
+</p>
+{% endif %}
+
+<form class="search" method="post" action="{{ url_for('test_detail', test_id=test.id) }}">
+  <label>session_id (опционально — создастся автоматически)
+    <input type="text" name="session_id" value="{{ session_id }}" placeholder="из POST /api/sessions">
+  </label>
+  <fieldset class="choices">
+    <legend>Варианты ответа</legend>
+    {% for c in test.choices %}
+    <label class="choice">
+      <input type="radio" name="answer" value="{{ c.key }}" required>
+      <strong>{{ c.key }}.</strong> {{ c.text }}
+    </label>
+    {% endfor %}
+  </fieldset>
+  <button type="submit">Сдать ответ</button>
+</form>
+
+{% if result %}
+<div class="card {% if result.correct %}ok{% else %}bad{% endif %}">
+  <h3>{% if result.correct %}Верно{% else %}Неверно{% endif %}</h3>
+  <p>{{ result.feedback }}</p>
+  <p class="meta">score_delta: {{ result.score_delta }} · session: {{ result.session_id }}</p>
+</div>
+{% endif %}
+
+{% if session %}
+<h2>Сессия {{ session.id }}</h2>
+<p class="hint">
+  Счёт: {{ session.score }} / {{ session.max_score }} ·
+  сдано верно: {{ session.passed }} / {{ session.total_tests }}
+  {% if session.complete %}· <strong>все задания пройдены</strong>{% endif %}
+</p>
+<table>
+  <thead>
+    <tr>
+      <th>Тест</th>
+      <th>Попытки</th>
+      <th>Ответ</th>
+      <th>Статус</th>
+      <th>Баллы</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for d in session.details %}
+    <tr>
+      <td>{{ d.test_id }}</td>
+      <td>{{ d.attempts }}</td>
+      <td>{{ d.answer or '—' }}</td>
+      <td>
+        {% if not d.attempted %}не сдано
+        {% elif d.correct %}верно
+        {% else %}ошибка{% endif %}
+      </td>
+      <td>{{ d.earned }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

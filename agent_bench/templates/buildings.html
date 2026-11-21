@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Корпуса{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <strong>Корпуса</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>Корпуса</h2>
+<ul class="list">
+  {% for b in buildings %}
+  <li>
+    <a href="{{ url_for('building', building_id=b.id) }}">
+      {{ b.name }}
+      <span class="meta">{{ b.address }} · {{ b.rooms|length }} аудиторий</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

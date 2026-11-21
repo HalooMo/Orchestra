@@ -12,6 +12,13 @@ from app.logger import logger
 from app.tool.base import BaseTool, ToolResult
 from app.tool.tool_collection import ToolCollection
 
+_BROWSER_EXEC_TEXT_HINT = (
+    "\nHINT: page_info() is metadata only (url/title/size) — no text/content keys. "
+    'Read the page with: print(js("document.body.innerText")). '
+    "Prefer new_tab/goto_url to known paths; avoid blind click_at_xy. "
+    'js() takes an expression (not `return ...`): js("document.body.innerText").'
+)
+
 
 def _stdio_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """Merge host env with MCP extras. Drop stale BU_CDP_WS (causes HTTP 404)."""
@@ -24,6 +31,30 @@ def _stdio_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         merged["BU_CDP_URL"] = "http://127.0.0.1:9222"
     return merged
 
+
+def _enrich_browser_exec_output(code: str, output: str) -> str:
+    """Append a short repair hint when the worker misuses page_info/js."""
+    out = output or ""
+    code_l = code or ""
+    needs = (
+        "KeyError" in out
+        and ("'text'" in out or '"text"' in out or "'content'" in out or '"content"' in out)
+    ) or (
+        "page_info()" in code_l
+        and (
+            "['text']" in code_l
+            or '["text"]' in code_l
+            or "['content']" in code_l
+            or '["content"]' in code_l
+            or ".get(\"text\"" in code_l
+            or ".get('text'" in code_l
+        )
+    ) or ("Illegal return statement" in out) or (
+        "JavaScript evaluation failed" in out and "return " in code_l
+    )
+    if needs and "HINT: page_info()" not in out:
+        return out + _BROWSER_EXEC_TEXT_HINT
+    return out
 
 
 class MCPClientTool(BaseTool):
@@ -52,9 +83,21 @@ class MCPClientTool(BaseTool):
                 ),
                 None,
             )
+            output = content_str or (
+                "Image returned." if image else "No output returned."
+            )
+            if self.original_name == "browser_exec":
+                output = _enrich_browser_exec_output(
+                    str(kwargs.get("code") or ""), output
+                )
+            if image and self.original_name == "browser_screenshot":
+                output = (
+                    (output or "Image returned.")
+                    + "\nHINT: read the attached screenshot image visually next; "
+                    "do not call rapidocr / ocr_by_path / ocr_by_content for it."
+                )
             return ToolResult(
-                output=content_str
-                or ("Image returned." if image else "No output returned."),
+                output=output,
                 base64_image=image,
             )
         except Exception as e:

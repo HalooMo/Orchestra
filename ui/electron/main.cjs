@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain } = require('electron')
+const { app, BrowserWindow, desktopCapturer, ipcMain, session } =
+  require('electron')
 const fs = require('fs')
 const path = require('path')
 
@@ -165,6 +166,39 @@ app.whenReady().then(() => {
     return writeSettings({ ...current, ...(patch || {}) })
   })
   ipcMain.handle('drop:collectPaths', (_event, paths) => collectDropPaths(paths))
+
+  const ses = session.defaultSession
+  ses.setPermissionCheckHandler((_wc, permission) => {
+    return (
+      permission === 'media' ||
+      permission === 'display-capture' ||
+      permission === 'audioCapture' ||
+      permission === 'videoCapture'
+    )
+  })
+  ses.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(
+      permission === 'media' ||
+        permission === 'display-capture' ||
+        permission === 'audioCapture' ||
+        permission === 'videoCapture',
+    )
+  })
+  if (typeof ses.setDisplayMediaRequestHandler === 'function') {
+    ses.setDisplayMediaRequestHandler((_request, callback) => {
+      desktopCapturer
+        .getSources({ types: ['screen'] })
+        .then((sources) => {
+          const video = sources[0]
+          if (!video) {
+            callback({})
+            return
+          }
+          callback({ video })
+        })
+        .catch(() => callback({}))
+    })
+  }
 
   createWindow()
 

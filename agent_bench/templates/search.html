@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Поиск{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <strong>Поиск</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>Поиск занятий</h2>
+<p class="warn">Поиск возвращает много похожих предметов. Проверяйте группу и тип недели.</p>
+<form class="search" method="get" action="{{ url_for('search') }}">
+  <label>Группа (имя или id)
+    <input type="text" name="group" value="{{ group_q }}" placeholder="например ИВТ-21">
+  </label>
+  <label>Предмет (подстрока)
+    <input type="text" name="subject" value="{{ subject_q }}" placeholder="например Дискретная">
+  </label>
+  <label>День
+    <select name="weekday">
+      <option value="">— любой —</option>
+      {% for code, label in weekdays %}
+      <option value="{{ code }}" {% if weekday == code %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Неделя
+    <select name="week">
+      <option value="">— любая —</option>
+      {% for code, label in week_kinds %}
+      <option value="{{ code }}" {% if week == code %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Найти</button>
+</form>
+{% if submitted %}
+<h2>Результаты ({{ results|length }})</h2>
+{% if results %}
+<table>
+  <thead>
+    <tr>
+      <th>Группа</th>
+      <th>Неделя</th>
+      <th>День</th>
+      <th>Время</th>
+      <th>Предмет</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in results %}
+    <tr>
+      <td>{{ r.group.name }}</td>
+      <td>{{ r.week_label }}</td>
+      <td>{{ r.weekday_label }}</td>
+      <td>{{ r.time }}</td>
+      <td>{{ r.subject }}</td>
+      <td><a href="{{ url_for('lesson', lesson_id=r.id) }}">открыть</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">Ничего не найдено.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

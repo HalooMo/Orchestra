@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Corp hub{% endblock %}
+{% block content %}
+<h2>Корпоративный контур (bench)</h2>
+<ul>
+  <li><a href="{{ url_for('corp_org') }}">Оргструктура</a></li>
+  <li><a href="{{ url_for('corp_announce') }}">Объявление (может врать)</a></li>
+  <li><a href="{{ url_for('corp_portal') }}">Портал / KPI</a></li>
+  <li><a href="{{ url_for('corp_helpdesk') }}">Helpdesk</a></li>
+  <li><a href="{{ url_for('corp_shop') }}">Магазин SKU</a></li>
+  <li><a href="{{ url_for('corp_vision') }}">Vision canvas</a></li>
+  <li><a href="{{ url_for('corp_path', slug='dead') }}">Путь dead</a></li>
+  <li><a href="{{ url_for('corp_path', slug='also-dead') }}">Путь also-dead</a></li>
+  <li><a href="{{ url_for('corp_path', slug='live') }}">Путь live</a></li>
+</ul>
+{% endblock %}

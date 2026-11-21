@@ -49,17 +49,30 @@ def test_registry_user_and_result():
     assert updated.active_task_id == "t1"
     assert updated.messages[-1].role == "user"
 
-    # ui_desktop reply clears thinking immediately (variant A).
+    # ui_desktop reply unblocks; complete without a reply must stay thinking.
     mid = reg.append_assistant("hi back", session_id=s.session_id, task_id="t1")
     assert mid.status == "idle"
     assert mid.messages[-1].role == "assistant"
     assert mid.messages[-1].content == "hi back"
-    assert mid.active_task_id == "t1"  # cleared only on task complete
+    assert mid.active_task_id is None
 
     done = reg.release_after_task(s.session_id, task_id="t1", status="success")
     assert done is not None
     assert done.status == "idle"
     assert done.active_task_id is None
+
+
+def test_release_without_assistant_stays_thinking():
+    reg = ChatSessionRegistry()
+    s = reg.create()
+    reg.add_user_message(s.session_id, "browse this", task_id="t1")
+    done = reg.release_after_task(s.session_id, task_id="t1", status="success")
+    assert done is not None
+    assert done.status == "thinking"
+    assert done.active_task_id == "t1"
+    mid = reg.append_assistant("done", session_id=s.session_id, task_id="t1")
+    assert mid.status == "idle"
+    assert mid.active_task_id is None
 
 
 @pytest.mark.asyncio
@@ -111,12 +124,14 @@ async def test_http_chat_flow(tmp_path: Path):
         task_id = body["task"]["task_id"]
         assert body["task"]["source"] == f"ui:{sid}"
 
-        busy = client.post(
+        again_msg = client.post(
             f"/v1/chat/sessions/{sid}/messages",
             headers=headers,
             json={"text": "again"},
         )
-        assert busy.status_code == 409
+        assert again_msg.status_code == 200, again_msg.text
+        assert again_msg.json()["session"]["messages"][-1]["content"] == "again"
+        second_task_id = again_msg.json()["task"]["task_id"]
 
         claimed = client.post("/v1/orchestrator/tasks/claim", headers=headers)
         assert claimed.json()["task"]["task_id"] == task_id
@@ -130,8 +145,9 @@ async def test_http_chat_flow(tmp_path: Path):
 
         polled = client.get(f"/v1/chat/sessions/{sid}", headers=headers)
         sess = polled.json()["session"]
-        assert sess["status"] == "idle"
-        assert sess["active_task_id"] is None
-        # Complete does not append assistant text — only connector_tool does.
+        # No ui_desktop yet — stay thinking so a worker can still reply.
+        # Completing the first task must not clear the newer queued turn.
+        assert sess["status"] == "thinking"
+        assert sess["active_task_id"] == second_task_id
         assert sess["messages"][-1]["role"] == "user"
-        assert sess["messages"][-1]["content"] == "ping agent"
+        assert sess["messages"][-1]["content"] == "again"

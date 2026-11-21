@@ -128,6 +128,7 @@ main_local_url = ""
 worker_runtime = "subprocess"
 vault = "file"
 daemon_max_steps = 25
+mode = "work"
 
 # Optional Runflow configuration
 # Your can add additional agents into run-flow workflow to solve different-type tasks.

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Расписание{% endblock %} — Agent Bench</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <h2>Меню</h2>
+      <nav>
+        <a href="{{ url_for('index') }}">Главная</a>
+        <a href="{{ url_for('tests_index') }}">Контрольные задания</a>
+        <a href="{{ url_for('corp_hub') }}">Corp hub</a>
+        <a href="{{ url_for('search') }}">Поиск занятий</a>
+        <a href="{{ url_for('announcements') }}">Объявления</a>
+        <a href="{{ url_for('teachers') }}">Преподаватели</a>
+        <a href="{{ url_for('buildings') }}">Корпуса и аудитории</a>
+      </nav>
+      <div class="section-label">Факультеты</div>
+      <nav>
+        {% for f in nav_faculties %}
+        <a href="{{ url_for('faculty', slug=f.slug) }}">{{ f.name }}</a>
+        {% endfor %}
+      </nav>
+      <div class="section-label">Быстрые ссылки</div>
+      <nav>
+        <a href="{{ url_for('group', group_id='pi-22') }}">Группа ПИ-22</a>
+        <a href="{{ url_for('group', group_id='ib-21') }}">Группа ИБ-21</a>
+        <a href="{{ url_for('group', group_id='pm-21a') }}">Группа ПМ-21А</a>
+        <a href="{{ url_for('teacher', teacher_id='sidorov') }}">И.П. Сидоров</a>
+        <a href="{{ url_for('room', room='304') }}">Аудитория 304</a>
+      </nav>
+    </aside>
+    <div class="wrap">
+      <header class="site-header">
+        <h1>Университетское расписание</h1>
+        <p>Тестовый сайт для проверки агента (усложнённая навигация)</p>
+      </header>
+      {% block breadcrumb %}{% endblock %}
+      {% block content %}{% endblock %}
+    </div>
+  </div>
+</body>
+</html>

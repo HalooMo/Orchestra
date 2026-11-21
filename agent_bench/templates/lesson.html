@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}{{ lesson.subject }}{% endblock %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="Навигация">
+  <a href="{{ url_for('index') }}">Главная</a><span>/</span>
+  <a href="{{ url_for('group', group_id=lesson.group.id) }}">{{ lesson.group.name }}</a><span>/</span>
+  <a href="{{ url_for('group_week', group_id=lesson.group.id, week=lesson.week) }}">{{ lesson.week_label }}</a><span>/</span>
+  <a href="{{ url_for('day', group_id=lesson.group.id, week=lesson.week, weekday=lesson.weekday) }}">{{ lesson.weekday_label }}</a><span>/</span>
+  <strong>{{ lesson.subject }}</strong>
+</nav>
+{% endblock %}
+{% block content %}
+<h2>{{ lesson.subject }}</h2>
+<dl class="detail">
+  <dt>Группа</dt>
+  <dd><a href="{{ url_for('group', group_id=lesson.group.id) }}">{{ lesson.group.name }}</a></dd>
+  <dt>Неделя</dt>
+  <dd>{{ lesson.week_label }}</dd>
+  <dt>День</dt>
+  <dd>{{ lesson.weekday_label }}</dd>
+  <dt>Время</dt>
+  <dd>{{ lesson.time }}</dd>
+  <dt>Аудитория</dt>
+  <dd><a href="{{ url_for('room', room=lesson.room) }}">{{ lesson.room }}</a></dd>
+  <dt>Корпус</dt>
+  <dd>
+    {% if lesson.building %}
+    <a href="{{ url_for('building', building_id=lesson.building.id) }}">{{ lesson.building.name }}</a>
+    {% else %}—{% endif %}
+  </dd>
+  <dt>Преподаватель</dt>
+  <dd>
+    {% if lesson.teacher %}
+    <a href="{{ url_for('teacher', teacher_id=lesson.teacher.id) }}">{{ lesson.teacher.name }}</a>
+    {% else %}—{% endif %}
+  </dd>
+  <dt>Тип занятия</dt>
+  <dd>{{ lesson.type }}</dd>
+  <dt>Идентификатор</dt>
+  <dd>{{ lesson.id }}</dd>
+</dl>
+{% endblock %}
