@@ -5,6 +5,9 @@ base_url = "https://api.anthropic.com/v1/" # API endpoint URL
 api_key = "YOUR_API_KEY"                   # Your API key
 max_tokens = 8192                          # Maximum number of tokens in the response
 temperature = 0.0                          # Controls randomness
+to_llm_port = false                        # If true, ask/ask_tool/ask_with_images go via llm_port.py
+llm_port_host = "127.0.0.1"
+llm_port_port = 9000
 
 # [llm] # Amazon Bedrock
 # api_type = "aws"                                       # Required

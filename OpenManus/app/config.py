@@ -28,6 +28,12 @@ class LLMSettings(BaseModel):
     temperature: float = Field(1.0, description="Sampling temperature")
     api_type: str = Field(..., description="Azure, Openai, or Ollama")
     api_version: str = Field(..., description="Azure Openai version if AzureOpenai")
+    to_llm_port: bool = Field(
+        False,
+        description="Route ask/ask_tool/ask_with_images through local llm_port TCP",
+    )
+    llm_port_host: str = Field("127.0.0.1", description="llm_port TCP host")
+    llm_port_port: int = Field(9000, description="llm_port TCP port")
 
 
 class ProxySettings(BaseModel):
@@ -280,6 +286,9 @@ class Config:
             "temperature": base_llm.get("temperature", 1.0),
             "api_type": base_llm.get("api_type", ""),
             "api_version": base_llm.get("api_version", ""),
+            "to_llm_port": base_llm.get("to_llm_port", False),
+            "llm_port_host": base_llm.get("llm_port_host", "127.0.0.1"),
+            "llm_port_port": base_llm.get("llm_port_port", 9000),
         }
 
         # handle browser config.

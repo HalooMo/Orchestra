@@ -15,6 +15,7 @@ from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from tenacity import (
     retry,
     retry_if_exception_type,
+    retry_if_not_exception_type,
     stop_after_attempt,
     wait_random_exponential,
 )
@@ -22,6 +23,7 @@ from tenacity import (
 from app.bedrock import BedrockClient
 from app.config import LLMSettings, config
 from app.exceptions import TokenLimitExceeded
+from app.llm_port_protocol import LLMPortError, complete_via_port
 from app.logger import logger  # Assuming a logger is set up in your app
 from app.schema import (
     ROLE_VALUES,
@@ -228,6 +230,9 @@ class LLM:
             self.api_key = llm_config.api_key
             self.api_version = llm_config.api_version
             self.base_url = llm_config.base_url
+            self.to_llm_port = bool(getattr(llm_config, "to_llm_port", False))
+            self.llm_port_host = getattr(llm_config, "llm_port_host", "127.0.0.1") or "127.0.0.1"
+            self.llm_port_port = int(getattr(llm_config, "llm_port_port", 9000) or 9000)
 
             # Add token counting related attributes
             self.total_input_tokens = 0
@@ -257,6 +262,16 @@ class LLM:
                 self.client = AsyncOpenAI(api_key=self.api_key, base_url=self.base_url)
 
             self.token_counter = TokenCounter(self.tokenizer)
+
+    async def _ask_via_port(
+        self, payload: dict, timeout: int = 300
+    ) -> ChatCompletionMessage:
+        return await complete_via_port(
+            self.llm_port_host,
+            self.llm_port_port,
+            payload,
+            timeout=timeout,
+        )
 
     def count_tokens(self, text: str) -> int:
         """Calculate the number of tokens in a text"""
@@ -418,9 +433,8 @@ class LLM:
     @retry(
         wait=wait_random_exponential(min=1, max=60),
         stop=stop_after_attempt(6),
-        retry=retry_if_exception_type(
-            (OpenAIError, Exception, ValueError)
-        ),  # Don't retry TokenLimitExceeded
+        retry=retry_if_exception_type((OpenAIError, Exception, ValueError))
+        & retry_if_not_exception_type((TokenLimitExceeded, LLMPortError)),
     )
     async def ask(
         self,
@@ -479,6 +493,12 @@ class LLM:
                 params["temperature"] = (
                     temperature if temperature is not None else self.temperature
                 )
+
+            if self.to_llm_port:
+                msg = await self._ask_via_port({"op": "ask", **params}, timeout=300)
+                if not msg or not msg.content:
+                    raise ValueError("Empty or invalid response from LLM")
+                return msg.content
 
             if not stream:
                 # Non-streaming request
@@ -545,9 +565,8 @@ class LLM:
     @retry(
         wait=wait_random_exponential(min=1, max=60),
         stop=stop_after_attempt(6),
-        retry=retry_if_exception_type(
-            (OpenAIError, Exception, ValueError)
-        ),  # Don't retry TokenLimitExceeded
+        retry=retry_if_exception_type((OpenAIError, Exception, ValueError))
+        & retry_if_not_exception_type((TokenLimitExceeded, LLMPortError)),
     )
     async def ask_with_images(
         self,
@@ -652,6 +671,16 @@ class LLM:
                     temperature if temperature is not None else self.temperature
                 )
 
+            if self.to_llm_port:
+                port_payload = {
+                    "op": "ask_with_images",
+                    **{k: v for k, v in params.items() if k != "stream"},
+                }
+                msg = await self._ask_via_port(port_payload, timeout=300)
+                if not msg or not msg.content:
+                    raise ValueError("Empty or invalid response from LLM")
+                return msg.content
+
             # Handle non-streaming request
             if not stream:
                 response = await self.client.chat.completions.create(**params)
@@ -701,9 +730,8 @@ class LLM:
     @retry(
         wait=wait_random_exponential(min=1, max=60),
         stop=stop_after_attempt(6),
-        retry=retry_if_exception_type(
-            (OpenAIError, Exception, ValueError)
-        ),  # Don't retry TokenLimitExceeded
+        retry=retry_if_exception_type((OpenAIError, Exception, ValueError))
+        & retry_if_not_exception_type((TokenLimitExceeded, LLMPortError)),
     )
     async def ask_tool(
         self,
@@ -793,6 +821,16 @@ class LLM:
                 )
 
             params["stream"] = False  # Always use non-streaming for tool requests
+            if self.to_llm_port:
+                port_payload = {
+                    "op": "ask_tool",
+                    **{
+                        k: v
+                        for k, v in params.items()
+                        if k not in ("stream", "timeout")
+                    },
+                }
+                return await self._ask_via_port(port_payload, timeout=timeout)
             response: ChatCompletion = await self.client.chat.completions.create(
                 **params
             )
